@@ -1,0 +1,34 @@
+name: Bringin plugin
+
+on:
+  pull_request:
+    paths:
+      - "Plugins/BTCPayServer.Plugins.Bringin/**"
+      - "BTCPayServer.Plugins.Bringin.Tests/**"
+      - "submodules/btcpayserver"
+      - ".github/workflows/bringin.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:18.1
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 39372:5432
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: git submodule update --init --depth 1 submodules/btcpayserver
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet test BTCPayServer.Plugins.Bringin.Tests -c Release

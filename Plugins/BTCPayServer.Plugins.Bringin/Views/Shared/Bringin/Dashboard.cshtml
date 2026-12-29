@@ -1,0 +1,23 @@
+@using BTCPayServer.Abstractions.Contracts
+@inject IScopeProvider ScopeProvider
+@inject BringinService Bringin
+@{
+    var storeId = ScopeProvider.GetCurrentStoreId();
+    if (string.IsNullOrEmpty(storeId) || Bringin.Get(storeId) is null)
+    {
+        return;
+    }
+    var report = Bringin.Report(storeId);
+    var problem = report.Problem ?? report.LightningProblem ?? report.OnchainProblem;
+}
+<div class="widget" permission="@Policies.CanViewStoreSettings">
+    <header>
+        <h3>Bringin</h3>
+        <a asp-controller="Bringin" asp-action="Index" asp-route-storeId="@storeId">Manage</a>
+    </header>
+    @if (problem is not null)
+    {
+        <div class="alert alert-warning" role="alert">@problem</div>
+    }
+    <partial name="Bringin/Forwards" model="await Bringin.Recent(storeId, 5)" />
+</div>

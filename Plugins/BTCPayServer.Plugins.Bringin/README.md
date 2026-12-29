@@ -1,19 +1,35 @@
-# Bringin Euro offramp plugin
+# Bringin: Bitcoin to euros
 
-Allows you to automatically forward received funds to Bringin, a Euro offramp provider.
+Turns the Bitcoin a store receives into euros on the merchant's Bringin business account, automatically.
 
-## Usage
+## Set up
 
-1. Install the plugin from the BTCPay Server > Settings > Plugin > Available Plugins, and restart
-2. In the dashboard, or the side navigation, click on "Bringin" tostart configuring the plugin
-3. You will need an API key, click on the onboarding link to start getting your account set up.
-4. Once your account is set up, click on Integrations on the Bringin dashboard and get the API Key under BTCPay Server
-5. Paste the API Key in the BTCPay Server plugin configuration, and new options should appear to configure the plugin
-6. You can configure the available payment method options supported by Bringin, such as Lightning and On-chain.
-7. Click Save
-8. Make sure to configure payout processors so that payments to Bringin are automatically created.
+1. Install the plugin (BTCPay Server 2.5.0 or newer) and restart.
+2. In Bringin, open your business account and create an API key. The key can only bring money in, works only
+   from your server's IP address, expires, and can be revoked at any time.
+3. In your store, open **Bringin**, paste the key and choose what is turned into euros.
 
-## Flow
-When an invoice on your store is paid and settled, every payment is counted per payment type (lightning, on-chain coming soon), relative to the "percentage" configured (set to 0 to not enable this payment).
-Once the threshold is reached, an order is created on Bringin, and a payout paying this order is created. A payout processor then picks this payout and sends it to Bringin. Once the payment settles, the funds are automatically converted to Euro and the balance is reflected in your Bringin account and the BTCPay Server Bringin widget.
+Saving also switches on BTCPay Server's automated payout sending for the store.
 
+## How it works
+
+- Every settled payment is noted once. When the threshold is reached (0: at once), whole payments are grouped
+  into one transfer, minus a small reserve for network fees.
+- Bringin gives an invoice or address, already declared as a payment from your own wallet. BTCPay Server pays it with
+  a normal payout, which you see under **Payouts**. The euros follow within minutes.
+- **Lightning:** up to 950 euros per transfer. One payment is never split, so a single larger one stays in your wallet.
+- **Onchain:** from 950 euros. The store's hot wallet is verified as yours once, with one signed message.
+- If something fails, the payments stay in your wallet and are tried again. You get a notification when it needs you.
+
+## What it does not do
+
+- It does not use a Lightning node that several businesses share: payments are declared as coming from your own
+  wallet. If the server's node belongs to your business, a server admin can confirm that on the page.
+- Onchain forwarding does not work with watch-only, multisig, Taproot or wrapped SegWit wallets.
+- Payments from before you switched it on stay in your wallet.
+
+## Coming from version 1
+
+Version 2 uses Bringin's new API. Connect the store again with a new key. Until then payments stay in your wallet.
+Payouts that version 1 created are still sent by BTCPay Server. An amount version 1 had collected but not sent is in
+your wallet and is not forwarded.
