@@ -41,14 +41,21 @@ class Refused(Exception):
         self.status, self.answer = status, {"errorCode": code, "errorMessage": message, "errorDetails": {"reason": reason}}
 
 
+def arrived(deposit):
+    try:
+        transaction = bitcoin("gettransaction", deposit["txid"]) if deposit["txid"] else None
+    except RuntimeError:
+        return False  # not seen yet
+    return transaction is not None and transaction["confirmations"] > 0 and any(
+        d["category"] == "receive" and d["address"] == deposit["address"] and round(d["amount"] * 1e8) == deposit["amountSats"]
+        for d in transaction["details"])
+
+
 def shown(deposit):
     if deposit["method"] == "lightning":
         paid = lnd("/v1/invoice/" + deposit["hash"])["state"] == "SETTLED"
     else:
-        paid = bool(deposit["txid"]) and any(
-            o.get("scriptPubKey", {}).get("address") == deposit["address"] and round(o["value"] * 1e8) == deposit["amountSats"]
-            for o in bitcoin("getrawtransaction", deposit["txid"], True)["vout"]) and \
-            bitcoin("getrawtransaction", deposit["txid"], True).get("confirmations", 0) > 0
+        paid = arrived(deposit)
     return {k: v for k, v in deposit.items() if k != "hash"} | {
         "status": "converted" if paid else "waiting",
         "eurosCredited": f"{deposit['amountSats'] * RATE / 1e8:.2f}" if paid else None}
