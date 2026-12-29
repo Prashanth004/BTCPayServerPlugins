@@ -40,3 +40,38 @@ jobs:
         with:
           name: BTCPayServer.Plugins.Bringin
           path: package/**/*.btcpay
+
+  # The file that was just built, on a real BTCPay Server with regtest coins. Only Bringin is a stand-in.
+  live:
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: git submodule update --init --depth 1 submodules/btcpayserver
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/download-artifact@v4
+        with:
+          name: BTCPayServer.Plugins.Bringin
+          path: package
+      - run: docker compose -f submodules/btcpayserver/BTCPayServer.Tests/docker-compose.yml up -d postgres bitcoind nbxplorer merchant_lnd customer_lnd
+      - run: dotnet publish submodules/btcpayserver/BTCPayServer -c Release -o "$RUNNER_TEMP/server"
+      - run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install playwright==1.55.0
+      # The plugin asks dev.bringin.xyz on every network but mainnet. On this machine that is the stand-in.
+      - run: |
+          mkdir "$RUNNER_TEMP/live"
+          cd "$RUNNER_TEMP/live"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -keyout key.pem -out cert.pem -subj "/CN=dev.bringin.xyz" -addext "subjectAltName=DNS:dev.bringin.xyz"
+          sudo cp cert.pem /usr/local/share/ca-certificates/bringin-stand-in.crt
+          sudo update-ca-certificates
+          echo "127.0.0.1 dev.bringin.xyz" | sudo tee -a /etc/hosts
+          sudo sysctl net.ipv4.ip_unprivileged_port_start=443
+      - run: |
+          "$RUNNER_TEMP/venv/bin/python" -u BTCPayServer.Plugins.Bringin.Tests/live/run.py \
+            "$(find "$PWD/package" -name "*.btcpay")" "$RUNNER_TEMP/server/BTCPayServer.dll" "$RUNNER_TEMP/live"
