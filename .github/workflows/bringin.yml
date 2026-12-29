@@ -31,10 +31,12 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
-      - run: dotnet test BTCPayServer.Plugins.Bringin.Tests -c Release
+      - run: dotnet test BTCPayServer.Plugins.Bringin.Tests -c Release -m:1 -p:StaticWebAssetsEnabled=false
+        env:
+          TESTS_POSTGRES: User ID=postgres;Host=127.0.0.1;Port=39372;Database=postgres
       # A file for Server settings, Plugins, Upload plugin on a test server.
       - run: |
-          dotnet publish Plugins/BTCPayServer.Plugins.Bringin -c Release -o build
+          dotnet publish Plugins/BTCPayServer.Plugins.Bringin -c Release -m:1 -o build
           dotnet run --project submodules/btcpayserver/BTCPayServer.PluginPacker -c Release -- build BTCPayServer.Plugins.Bringin package
       - uses: actions/upload-artifact@v4
         with:
@@ -59,7 +61,7 @@ jobs:
           name: BTCPayServer.Plugins.Bringin
           path: package
       - run: docker compose -f submodules/btcpayserver/BTCPayServer.Tests/docker-compose.yml up -d postgres bitcoind nbxplorer merchant_lnd customer_lnd
-      - run: dotnet publish submodules/btcpayserver/BTCPayServer -c Release -o "$RUNNER_TEMP/server"
+      - run: dotnet publish submodules/btcpayserver/BTCPayServer -c Release -m:1 -o "$RUNNER_TEMP/server"
       - run: |
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install playwright==1.55.0

@@ -6,16 +6,18 @@ using Xunit;
 
 namespace BTCPayServer.Plugins.Bringin.Tests;
 
-/// <summary>Against a real Postgres. TESTS_POSTGRES holds its connection string.</summary>
+/// <summary>Against a real Postgres. Skipped unless TESTS_POSTGRES holds its connection string.</summary>
 public class StoreTests
 {
+    private static readonly string? Postgres = Environment.GetEnvironmentVariable("TESTS_POSTGRES");
     private readonly ForwardStore _store = new(Open);
     private readonly string _shop = Guid.NewGuid().ToString("N");
 
+    public StoreTests() => Assert.SkipWhen(string.IsNullOrEmpty(Postgres), "Needs TESTS_POSTGRES.");
+
     private static async Task<DbConnection> Open()
     {
-        var connection = new NpgsqlConnection(Environment.GetEnvironmentVariable("TESTS_POSTGRES") ??
-                                              "User ID=postgres;Host=127.0.0.1;Port=39372;Database=postgres");
+        var connection = new NpgsqlConnection(Postgres);
         await connection.OpenAsync();
         return connection;
     }
