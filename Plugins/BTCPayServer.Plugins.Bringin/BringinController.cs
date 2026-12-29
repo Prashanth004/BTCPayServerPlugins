@@ -89,7 +89,8 @@ public class BringinController(BringinService bringin, BtcPayPayouts payouts, IA
             if (canConfirm)
                 settings.OwnNode = form.NodeIsOurs ? node : null;
         });
-        if (form.Lightning)
+        // Not before the node is confirmed: it also sends the store's other approved payouts.
+        if (form.Lightning && form.NodeIsOurs)
             await payouts.SetUpSending(storeId, Method.Lightning);
         string? problem = null;
         if (form.Onchain)

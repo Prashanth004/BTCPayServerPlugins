@@ -19,8 +19,13 @@ public class EngineTests
     }
 
     // A new engine each time, as after a restart: it keeps nothing in memory.
-    private Task<StoreReport> Run() => new ForwardEngine(_store, _payouts, () => _now).Run(new StoreConfig("shop", "Web shop",
-        new BringinApi(new HttpClient(_bringin) { BaseAddress = new Uri("https://bringin.test") }, "k"), _lightning, _onchain, "wallet"));
+    private Task<StoreReport> Run()
+    {
+        _store.Server = _payouts.Server = new CancellationTokenSource();
+        return new ForwardEngine(_store, _payouts, () => _now).Run(new StoreConfig("shop", "Web shop",
+            new BringinApi(new HttpClient(_bringin) { BaseAddress = new Uri("https://bringin.test") }, "k"), _lightning, _onchain, "wallet"),
+            _store.Server.Token);
+    }
 
     private Task<StoreReport> RunLater(double minutes = 1)
     {
@@ -177,10 +182,11 @@ public class EngineTests
     {
         _store.Add("a", 50_000);
         await Run();
-        _now = _now.AddMinutes(16);
-        await Run();
-        Assert.Equal(ForwardState.Released, _store.Forwards[0].State);
+        await RunLater(16);
         Assert.Equal(PayoutProgress.Cancelled, _payouts.All[0].Progress);
+        Assert.Equal(ForwardState.Sending, Only.State); // One that was just paid may still arrive.
+        await RunLater(3);
+        Assert.Equal(ForwardState.Released, _store.Forwards[0].State);
         Assert.Single(_store.Forwards); // Not at once: something is wrong with the wallet.
         _now = _now.AddMinutes(6);
         await Run();
@@ -504,5 +510,98 @@ public class EngineTests
         await Run();
         Assert.Equal(ForwardState.Released, Only.State);
         Assert.Empty(_payouts.All);
+    }
+
+    [Fact]
+    public async Task An_onchain_payment_from_another_wallet_is_not_paid_again()
+    {
+        _lightning = null;
+        _onchain = new(0m, 0m);
+        _store.Add("a", 1_000_000, Method.Onchain);
+        await Run();
+        // BTCPay saw it arrive, but does not call its own payout paid.
+        _payouts.All[0].Txid = new string('b', 64);
+        await RunLater();
+        Assert.Equal((ForwardState.Sent, new string('b', 64)), (Only.State, Only.Txid));
+        Assert.Equal(PayoutProgress.Cancelled, _payouts.All[0].Progress);
+        await RunLater(24 * 60);
+        Assert.Single(_payouts.All);
+    }
+
+    [Fact]
+    public async Task A_transaction_is_remembered_even_when_Bringin_is_away_and_BTCPay_forgets_it()
+    {
+        _lightning = null;
+        _onchain = new(0m, 0m);
+        _store.Add("a", 1_000_000, Method.Onchain);
+        await Run();
+        (_payouts.All[0].Progress, _payouts.All[0].Txid) = (PayoutProgress.InProgress, new string('c', 64));
+        _bringin.Answer = (HttpStatusCode.ServiceUnavailable, "");
+        await RunLater();
+        (_payouts.All[0].Progress, _payouts.All[0].Txid) = (PayoutProgress.Cancelled, null);
+        _bringin.Answer = null;
+        _bringin.Calls.Clear();
+        await RunLater();
+        Assert.Contains("POST deposits/deposit_1/transaction", _bringin.Calls);
+        Assert.Equal(ForwardState.Sent, Only.State);
+        await RunLater(60);
+        Assert.Single(_payouts.All);
+    }
+
+    [Theory]
+    [InlineData("<html>Not found</html>")]
+    [InlineData("""{"errorCode":"404","errorMessage":"Not found"}""")]
+    public async Task A_404_of_a_proxy_or_of_an_API_that_is_off_loses_no_payment(string body)
+    {
+        _store.Add("a", 50_000);
+        await Run();
+        _payouts.All[0].Progress = PayoutProgress.Cancelled;
+        _bringin.Answer = (HttpStatusCode.NotFound, body);
+        Assert.NotNull((await RunLater()).Problem);
+        Assert.Equal(ForwardState.Sending, Only.State);
+        _bringin.Answer = null;
+        await RunLater();
+        Assert.Equal(ForwardState.Released, _store.Forwards[0].State);
+    }
+
+    [Fact]
+    public async Task What_came_in_while_it_was_off_stays_in_the_wallet()
+    {
+        _store.Add("before", 50_000, minutesAgo: 10);
+        _lightning = new(0m, 1m, Since: _now);
+        Assert.Equal(0, (await Run()).LightningWaiting);
+        Assert.Empty(_payouts.All);
+        _now = _now.AddMinutes(1);
+        _store.Add("after", 30_000);
+        await Run();
+        Assert.Equal(29_700, Assert.Single(_payouts.All).Sats);
+    }
+
+    [Fact]
+    public async Task A_transfer_that_cannot_start_says_why_and_ends_after_a_day()
+    {
+        _lightning = null;
+        _onchain = new(0m, 0m);
+        _store.Add("a", 1_000_000, Method.Onchain);
+        _store.CrashAfter = 2;
+        await Assert.ThrowsAsync<ServerStopped>(Run);
+        _payouts.Blocked = "Verify the wallet.";
+        Assert.Equal("Verify the wallet.", (await RunLater()).OnchainProblem);
+        await RunLater(25 * 60);
+        Assert.Equal(ForwardState.Released, Only.State);
+        Assert.Empty(_payouts.All);
+    }
+
+    [Fact]
+    public async Task Paid_according_to_BTCPay_but_never_arrived_is_shown()
+    {
+        _store.Add("a", 50_000);
+        await Run();
+        _payouts.All[0].Progress = PayoutProgress.Paid;
+        await Run();
+        _bringin.DepositStatus = "expired";
+        await RunLater();
+        Assert.Contains("has not arrived at Bringin", (await RunLater(7 * 60)).LightningProblem);
+        Assert.Single(_payouts.All);
     }
 }

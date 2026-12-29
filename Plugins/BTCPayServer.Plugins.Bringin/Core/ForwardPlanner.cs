@@ -20,7 +20,9 @@ public static class ForwardPlanner
         /// <summary>Kept in the wallet for network fees.</summary>
         decimal FeeReservePercent,
         /// <summary>The merchant asked for it now: the threshold does not count.</summary>
-        bool Now = false);
+        bool Now = false,
+        /// <summary>When it was switched on. Earlier payments stay in the wallet.</summary>
+        DateTimeOffset? Since = null);
 
     public record Plan(IReadOnlyList<Credit> Credits, long AmountSats);
 

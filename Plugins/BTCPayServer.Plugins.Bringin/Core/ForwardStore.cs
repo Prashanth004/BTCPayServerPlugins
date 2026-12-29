@@ -16,7 +16,7 @@ public class ForwardStore(Func<Task<DbConnection>> open) : IForwardStore
     private const string Columns = """
         id AS "Id", store_id AS "StoreId", method AS "Method", state AS "State", amount_sats AS "AmountSats",
         deposit_id AS "DepositId", destination AS "Destination", expires_at AS "ExpiresAt", payout_id AS "PayoutId",
-        txid AS "Txid", deposit_status AS "DepositStatus", euros AS "Euros", error AS "Error",
+        txid AS "Txid", txid_reported AS "IsTxidReported", deposit_status AS "DepositStatus", euros AS "Euros", error AS "Error",
         created_at AS "CreatedAt", updated_at AS "UpdatedAt"
         """;
 
@@ -37,6 +37,7 @@ public class ForwardStore(Func<Task<DbConnection>> open) : IForwardStore
                 expires_at TIMESTAMPTZ,
                 payout_id TEXT,
                 txid TEXT,
+                txid_reported BOOLEAN NOT NULL DEFAULT FALSE,
                 deposit_status TEXT,
                 euros TEXT,
                 error TEXT,
@@ -135,7 +136,7 @@ public class ForwardStore(Func<Task<DbConnection>> open) : IForwardStore
         await using var db = await open();
         return await db.ExecuteAsync($"""
             UPDATE {Schema}.forwards SET state = @State, deposit_id = @DepositId, destination = @Destination,
-                expires_at = @ExpiresAt, payout_id = @PayoutId, txid = @Txid, deposit_status = @DepositStatus,
+                expires_at = @ExpiresAt, payout_id = @PayoutId, txid = @Txid, txid_reported = @IsTxidReported, deposit_status = @DepositStatus,
                 euros = @Euros, error = @Error, updated_at = now()
             WHERE id = @Id AND state = @from
             """, new
@@ -146,6 +147,7 @@ public class ForwardStore(Func<Task<DbConnection>> open) : IForwardStore
             ExpiresAt = forward.ExpiresAt is { } at ? DateTime.SpecifyKind(at, DateTimeKind.Utc) : (DateTime?)null,
             forward.PayoutId,
             forward.Txid,
+            forward.IsTxidReported,
             forward.DepositStatus,
             forward.Euros,
             forward.Error,

@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Net;
 using System.Threading;
@@ -57,6 +58,10 @@ public class ForwardEngine(IForwardStore store, IPayouts payouts, Func<DateTimeO
     private static readonly TimeSpan GiveUpOnchain = TimeSpan.FromDays(1);
     /// <summary>More Lightning payments at once only fill the channel.</summary>
     private const int MaxOpenLightning = 5;
+    /// <summary>What was paid shortly before the invoice expired may reach Bringin a little later.</summary>
+    private static readonly TimeSpan ExpiryGrace = TimeSpan.FromMinutes(3);
+    /// <summary>Paid according to BTCPay, but after this long Bringin should have seen it.</summary>
+    private static readonly TimeSpan LateArrival = TimeSpan.FromHours(6);
     /// <summary>Deposits asked about in one round, so a busy shop stays within Bringin's limits.</summary>
     private const int MaxFollowed = 20;
 
@@ -79,10 +84,13 @@ public class ForwardEngine(IForwardStore store, IPayouts payouts, Func<DateTimeO
             var followed = 0;
             foreach (var forward in await store.GetOpen(config.StoreId))
             {
+                if (forward is { State: ForwardState.Sent, DepositStatus: "waiting" or "expired" } &&
+                    Age(forward) > LateArrival && Age(forward) < TimeSpan.FromDays(14))
+                    round.Stuck[forward.Method] = "BTCPay Server says a transfer was paid, but it has not arrived at Bringin. Check the payment in your wallet and contact support@bringin.xyz.";
                 if (forward.State == ForwardState.Sent && (!IsDue(forward) || followed++ >= MaxFollowed))
                     continue;
                 // One forward in trouble does not hold up the others.
-                await Try(round, () => Advance(round, forward, ct));
+                await Try(round, () => Advance(round, forward, ct), ct);
             }
             report = report with
             {
@@ -90,9 +98,9 @@ public class ForwardEngine(IForwardStore store, IPayouts payouts, Func<DateTimeO
                 OnchainWaiting = config.Onchain is null ? 0 : await Waiting(config, Method.Onchain)
             };
             if (report.LightningWaiting > 0)
-                await Try(round, async () => report = report with { LightningProblem = await PlanNew(round, Method.Lightning, config.Lightning!, ct) });
+                await Try(round, async () => report = report with { LightningProblem = await PlanNew(round, Method.Lightning, config.Lightning!, ct) }, ct);
             if (report.OnchainWaiting > 0)
-                await Try(round, async () => report = report with { OnchainProblem = await PlanNew(round, Method.Onchain, config.Onchain!, ct) });
+                await Try(round, async () => report = report with { OnchainProblem = await PlanNew(round, Method.Onchain, config.Onchain!, ct) }, ct);
         }
         catch (BringinApiException e)
         {
@@ -107,7 +115,7 @@ public class ForwardEngine(IForwardStore store, IPayouts payouts, Func<DateTimeO
         };
     }
 
-    private async Task Try(Round round, Func<Task> step)
+    private async Task Try(Round round, Func<Task> step, CancellationToken ct)
     {
         try
         {
@@ -117,7 +125,8 @@ public class ForwardEngine(IForwardStore store, IPayouts payouts, Func<DateTimeO
         {
             round.Problem ??= $"{e.Message} It is tried again automatically.";
         }
-        catch (Exception e) when (e is not (BringinApiException or OperationCanceledException))
+        // Also a timeout, which looks like a cancellation but is none of ours.
+        catch (Exception e) when (e is not BringinApiException && !ct.IsCancellationRequested)
         {
             log?.Invoke(e);
             round.Problem ??= "BTCPay Server could not complete a step. It is tried again automatically. The server log has the details.";
@@ -150,9 +159,9 @@ public class ForwardEngine(IForwardStore store, IPayouts payouts, Func<DateTimeO
                     await Move(forward, ForwardState.Sending);
                 if (payout.Progress == PayoutProgress.Cancelled ||
                     (payout.Progress == PayoutProgress.Waiting && await payouts.TryCancel(forward, ct)))
-                    await ReleaseUnlessArrived(round, forward, payout, reason, ct);
+                    await ReleaseUnlessArrived(round, forward, reason, ct);
             }
-            catch (Exception e) when (e is not OperationCanceledException)
+            catch (Exception e) when (!ct.IsCancellationRequested)
             {
                 // Its payout is cancelled or on its way. The records stay as they are, so nothing is sent twice.
                 log?.Invoke(e);
@@ -182,7 +191,8 @@ public class ForwardEngine(IForwardStore store, IPayouts payouts, Func<DateTimeO
     private async Task Order(Round round, Forward forward, CancellationToken ct)
     {
         var config = round.Config;
-        var reference = new string($"BTCPay {config.StoreName}".Where(c => !char.IsControl(c)).ToArray()).Trim();
+        var reference = new string($"BTCPay {config.StoreName}".Where(c => !char.IsControl(c) &&
+            char.GetUnicodeCategory(c) is not (UnicodeCategory.Format or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator)).ToArray()).Trim();
         if (reference.Length > 100)
             reference = reference[..100];
         BringinApi.Deposit deposit;
@@ -227,10 +237,19 @@ public class ForwardEngine(IForwardStore store, IPayouts payouts, Func<DateTimeO
                 await Release(forward, "The invoice expired before it could be paid.");
                 return;
             }
-            // It waited since: the wallet or the auto-swap may have changed.
-            if (await payouts.WhyNot(forward.StoreId, forward.Method, ct) is not null ||
-                (Age(forward) > ExpiryMargin && !(await GetOptions(round, ct)).AutoSwapActive))
+            if (Age(forward) > GiveUpOnchain)
+            {
+                await Release(forward, "The payment could not be made within a day.");
                 return;
+            }
+            // It waited since: the wallet or the auto-swap may have changed.
+            var reason = await payouts.WhyNot(forward.StoreId, forward.Method, ct) ??
+                         (Age(forward) > ExpiryMargin && !(await GetOptions(round, ct)).AutoSwapActive ? AutoSwapOff : null);
+            if (reason is not null)
+            {
+                round.Stuck[forward.Method] = reason;
+                return;
+            }
             try
             {
                 forward.PayoutId = await payouts.Create(forward, ct);
@@ -267,23 +286,16 @@ public class ForwardEngine(IForwardStore store, IPayouts payouts, Func<DateTimeO
             }
             return;
         }
-        if (payout.Txid is { } txid && txid != forward.Txid && forward.DepositId is not null)
+        // Saved before anything else: once a transaction exists, its payments are never freed. Also after a fee
+        // bump, which gives the payment another id.
+        if (payout.Txid is { } txid && txid != forward.Txid)
         {
-            // Also after a fee bump, which gives the payment another id.
-            try
-            {
-                await round.Config.Api.SetTransaction(forward.DepositId, txid, ct);
-            }
-            catch (BringinApiException e) when (e.Status is HttpStatusCode.Conflict or HttpStatusCode.NotFound)
-            {
-                // Bringin knows this transaction from another deposit, or the store has another key by now.
-                // The payment is not affected, only the status shown here.
-            }
-            forward.Txid = txid;
+            (forward.Txid, forward.IsTxidReported) = (txid, false);
             await Move(forward, ForwardState.Sending);
         }
         var isLightning = forward.Method == Method.Lightning;
         var isLate = isLightning ? HasExpired(forward, -LateLightning) : Age(forward) > LateOnchain;
+        await ReportTransaction(round, forward, ct);
         switch (payout.Progress)
         {
             case PayoutProgress.Paid:
@@ -291,11 +303,15 @@ public class ForwardEngine(IForwardStore store, IPayouts payouts, Func<DateTimeO
                 await Move(forward, ForwardState.Sent);
                 break;
             case PayoutProgress.Cancelled:
-                await ReleaseUnlessArrived(round, forward, payout, "The payout was cancelled.", ct);
+                await ReleaseUnlessArrived(round, forward, "The payout was cancelled.", ct);
+                break;
+            // A transaction to this address that BTCPay did not make: the merchant paid it from another wallet.
+            case PayoutProgress.Waiting when forward.Txid is not null && await payouts.TryCancel(forward, ct):
+                await ReleaseUnlessArrived(round, forward, "", ct);
                 break;
             case PayoutProgress.Waiting when (HasExpired(forward, TimeSpan.Zero) || (!isLightning && Age(forward) > GiveUpOnchain)) &&
                                              await payouts.TryCancel(forward, ct):
-                await ReleaseUnlessArrived(round, forward, payout, isLightning
+                await ReleaseUnlessArrived(round, forward, isLightning
                     ? "The invoice expired before the payment went through."
                     : "The payment was not sent within a day.", ct);
                 break;
@@ -309,7 +325,7 @@ public class ForwardEngine(IForwardStore store, IPayouts payouts, Func<DateTimeO
                 if (!await MovedBecauseArrived(round, forward, ct))
                     round.Stuck[forward.Method] = isLightning
                         ? "A Lightning payment to Bringin is still open on your node. It is not sent again until your node says how it ended."
-                        : "A transfer is waiting for its confirmation on the Bitcoin network.";
+                        : "A transfer is waiting for its confirmation on the Bitcoin network. If you cannot find its transaction in your wallet, mark the payout as awaiting payment under Payouts.";
                 break;
         }
     }
@@ -318,18 +334,38 @@ public class ForwardEngine(IForwardStore store, IPayouts payouts, Func<DateTimeO
     /// BTCPay has not paid it, but the merchant may have paid the same invoice by hand, or marked a payment that
     /// went out as unpaid. So Bringin is asked first; without an answer nothing is released.
     /// </summary>
-    private async Task ReleaseUnlessArrived(Round round, Forward forward, Payout payout, string reason, CancellationToken ct)
+    private async Task ReleaseUnlessArrived(Round round, Forward forward, string reason, CancellationToken ct)
     {
-        if (await MovedBecauseArrived(round, forward, ct))
-            return;
-        if (payout.Txid is not null || forward.Txid is not null)
+        if (forward.Txid is not null)
         {
-            // A transaction went out. If it was replaced or dropped, only the merchant can tell.
-            forward.Error = "The payout was cancelled after its transaction was sent. Check your wallet.";
+            // A transaction went out. If it was dropped, only the merchant can tell.
+            forward.Error = "The payout was cancelled, but a transaction for it exists. Check your wallet.";
             await Move(forward, ForwardState.Sent);
             return;
         }
+        if (HasExpired(forward, TimeSpan.Zero) && !HasExpired(forward, -ExpiryGrace))
+            return;
+        if (await MovedBecauseArrived(round, forward, ct))
+            return;
         await Release(forward, reason);
+    }
+
+    /// <summary>Bringin follows an onchain deposit by its transaction. Repeated until it has been told.</summary>
+    private async Task ReportTransaction(Round round, Forward forward, CancellationToken ct)
+    {
+        if (forward is not { Txid: { } txid, IsTxidReported: false, DepositId: { } depositId })
+            return;
+        try
+        {
+            await round.Config.Api.SetTransaction(depositId, txid, ct);
+        }
+        catch (BringinApiException e) when (e.Status is HttpStatusCode.Conflict || e.IsUnknownDeposit)
+        {
+            // Bringin knows this transaction from another deposit, or the store has another key by now.
+            // The payment is not affected, only the status shown here.
+        }
+        forward.IsTxidReported = true;
+        await Move(forward, forward.State);
     }
 
     private async Task<bool> MovedBecauseArrived(Round round, Forward forward, CancellationToken ct)
@@ -343,7 +379,7 @@ public class ForwardEngine(IForwardStore store, IPayouts payouts, Func<DateTimeO
                 return false;
             forward.DepositStatus = deposit.Status;
         }
-        catch (BringinApiException e) when (e.Status == HttpStatusCode.NotFound)
+        catch (BringinApiException e) when (e.IsUnknownDeposit)
         {
             // Another business is connected now, so nobody can tell: not sent again.
             forward.Error = OtherConnection;
@@ -352,6 +388,7 @@ public class ForwardEngine(IForwardStore store, IPayouts payouts, Func<DateTimeO
         return true;
     }
 
+    private const string AutoSwapOff = "Auto-swap is off in Bringin, so Bitcoin would not become euros. Switch it on in the Bringin app.";
     private const string OtherConnection = "This payment was made with another Bringin connection. Check it in the Bringin app.";
 
     /// <summary>Once a minute for an hour, then once an hour: a check at Bringin's partner can take days.</summary>
@@ -364,12 +401,13 @@ public class ForwardEngine(IForwardStore store, IPayouts payouts, Func<DateTimeO
 
     private async Task FollowDeposit(Round round, Forward forward, CancellationToken ct)
     {
+        await ReportTransaction(round, forward, ct);
         BringinApi.Deposit deposit;
         try
         {
             deposit = await round.Config.Api.GetDeposit(forward.DepositId!, ct);
         }
-        catch (BringinApiException e) when (e.Status == HttpStatusCode.NotFound)
+        catch (BringinApiException e) when (e.IsUnknownDeposit)
         {
             forward.Error = OtherConnection;
             await Move(forward, ForwardState.Sent);
@@ -395,8 +433,14 @@ public class ForwardEngine(IForwardStore store, IPayouts payouts, Func<DateTimeO
     private async Task<BringinApi.DepositOptions> GetOptions(Round round, CancellationToken ct) =>
         round.Options ??= await round.Config.Api.GetDepositOptions(ct);
 
+    /// <summary>Only what came in since the merchant switched it on.</summary>
+    private async Task<List<Credit>> GetCredits(StoreConfig config, string method)
+    {
+        var since = (method == Method.Lightning ? config.Lightning : config.Onchain)?.Since;
+        return (await store.GetWaiting(config.StoreId, method)).Where(c => since is null || c.ReceivedAt >= since).ToList();
+    }
     private async Task<long> Waiting(StoreConfig config, string method) =>
-        (await store.GetWaiting(config.StoreId, method)).Sum(c => c.AmountSats);
+        (await GetCredits(config, method)).Sum(c => c.AmountSats);
 
     private async Task<string?> PlanNew(Round round, string method, ForwardPlanner.Rules rules, CancellationToken ct)
     {
@@ -405,7 +449,7 @@ public class ForwardEngine(IForwardStore store, IPayouts payouts, Func<DateTimeO
             return reason;
         var options = await GetOptions(round, ct);
         if (!options.AutoSwapActive)
-            return "Auto-swap is off in Bringin, so Bitcoin would not become euros. Switch it on in the Bringin app.";
+            return AutoSwapOff;
         // After failures the next try waits longer each time: 5, 10, 20, 40, then 60 minutes.
         var (failures, last) = await store.GetFailures(config.StoreId, method);
         if (!rules.Now && failures > 0 && last is { } at &&
@@ -422,7 +466,7 @@ public class ForwardEngine(IForwardStore store, IPayouts payouts, Func<DateTimeO
             // Onchain every deposit goes to the same address, which BTCPay pays one at a time.
             if (open >= (method == Method.Lightning ? MaxOpenLightning : 1))
                 break;
-            var outcome = ForwardPlanner.For(method, await store.GetWaiting(config.StoreId, method), rules, options);
+            var outcome = ForwardPlanner.For(method, await GetCredits(config, method), rules, options);
             if (outcome.TooLarge.Count > 0)
                 note = outcome.TooLarge.Count == 1
                     ? "One Lightning payment is above the limit of a single transfer and stays in your wallet."

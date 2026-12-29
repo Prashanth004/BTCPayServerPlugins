@@ -107,6 +107,7 @@
                 <label asp-for="Form.FeeReserve" class="form-label">Keep for network fees (percent)</label>
                 <input asp-for="Form.FeeReserve" type="number" min="0" max="10" step="any" class="form-control w-auto" />
                 <span asp-validation-for="Form.FeeReserve" class="text-danger"></span>
+                <div class="form-text">BTCPay Server lets a Lightning payment cost up to 3 percent. What goes above this reserve is paid from the rest of your wallet.</div>
             </div>
             <p class="form-text">
                 Saving switches on BTCPay Server's automatic payout sending for this store. It also sends other payouts of this store that you have approved.
@@ -160,7 +161,8 @@
         <form method="post" asp-action="Disconnect" asp-route-storeId="@Model.StoreId" class="mt-4">
             <p class="form-text">
                 Disconnecting cancels transfers that have not been sent. What is waiting now stays in your wallet as Bitcoin
-                and is not sent later, even when you connect again.
+                and is not sent later, even when you connect again. Automatic payout sending stays on; you can switch it off
+                in the payout processors of the store.
             </p>
             <button type="submit" class="btn btn-outline-danger">Disconnect</button>
         </form>

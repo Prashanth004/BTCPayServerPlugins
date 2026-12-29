@@ -52,6 +52,7 @@ public class BringinService : EventHostedServiceBase
     private readonly ConcurrentDictionary<string, StoreReport> _reports = new();
     private readonly ConcurrentDictionary<string, bool> _queued = new();
     private Task _rounds = Task.CompletedTask;
+    private volatile bool _isLoaded;
 
     public BringinService(EventAggregator events, ILogger<BringinService> logger, StoreRepository stores,
         InvoiceRepository invoices, IHttpClientFactory http, BtcPayPayouts payouts, NotificationSender notifications,
@@ -95,20 +96,19 @@ public class BringinService : EventHostedServiceBase
     private async Task RunRounds()
     {
         using var timer = new PeriodicTimer(Round);
-        var isLoaded = false;
         var caughtUp = DateTimeOffset.MinValue;
         do
         {
             try
             {
                 // Not at the start of the server: a database that is slow for a moment must not stop the plugin.
-                if (!isLoaded)
+                if (!_isLoaded)
                 {
                     await _forwards.CreateTables();
                     foreach (var (storeId, settings) in await _stores.GetSettingsAsync<BringinSettings>(BringinSettings.Name))
                         if (settings is not null)
                             _connected.TryAdd(storeId, settings);
-                    isLoaded = true;
+                    _isLoaded = true;
                 }
                 // At the start, and every hour in case an event was missed.
                 var catchUp = DateTimeOffset.UtcNow - caughtUp > TimeSpan.FromHours(1);
@@ -227,11 +227,12 @@ public class BringinService : EventHostedServiceBase
 
     private StoreConfig? ConfigOf(string storeId, string name, BringinSettings settings, bool now = false)
     {
-        ForwardPlanner.Rules Rules(decimal threshold) => new(threshold, settings.FeeReserve, now);
+        ForwardPlanner.Rules? Rules(decimal threshold, DateTimeOffset? since) =>
+            since is null ? null : new(threshold, settings.FeeReserve, now, since);
         return Unprotect(settings) is { } key
             ? new StoreConfig(storeId, name, CreateApi(key),
-                settings.LightningSince is null ? null : Rules(settings.LightningThreshold),
-                settings.OnchainSince is null ? null : Rules(settings.OnchainThreshold), settings.WalletId)
+                Rules(settings.LightningThreshold, settings.LightningSince),
+                Rules(settings.OnchainThreshold, settings.OnchainSince), settings.WalletId)
             : null;
     }
 
@@ -297,7 +298,9 @@ public class BringinService : EventHostedServiceBase
     public Task<IReadOnlyList<Forward>> Recent(string storeId, int count = 20) => _forwards.GetRecent(storeId, count);
 
     public async Task<long> Waiting(string storeId, string method) =>
-        (await _forwards.GetWaiting(storeId, method)).Sum(c => c.AmountSats);
+        Get(storeId) is { } settings && (method == Method.Lightning ? settings.LightningSince : settings.OnchainSince) is { } since
+            ? (await _forwards.GetWaiting(storeId, method)).Where(c => c.ReceivedAt >= since).Sum(c => c.AmountSats)
+            : 0;
 
     /// <summary>True when the store still has the settings of version 1.x.</summary>
     public async Task<bool> HasOldConnection(string storeId) =>
@@ -311,6 +314,9 @@ public class BringinService : EventHostedServiceBase
     /// <summary>Null when it worked, else what is wrong with the key.</summary>
     public async Task<string?> Connect(string storeId, string key)
     {
+        // Until then a connection that exists is not known, and would be overwritten.
+        if (!_isLoaded)
+            return "The server has just started. Try again in a minute.";
         key = key.Trim();
         if (!BringinApi.LooksLikeKey(key, IsLive))
             return $"This is not a key of the new Bringin API. It starts with {(IsLive ? "brg_live_" : "brg_test_")}. Keys of older versions do not work here.";

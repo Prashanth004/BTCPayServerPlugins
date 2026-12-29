@@ -201,9 +201,11 @@ public class BtcPayPayouts(
             PayoutState.InProgress => PayoutProgress.InProgress,
             _ => PayoutProgress.Waiting
         };
-        var txid = forward.Method == Method.Onchain && progress is PayoutProgress.InProgress or PayoutProgress.Paid
-            ? (payoutHandlers.TryGet(payout.GetPayoutMethodId())?.ParseProof(payout) as PayoutTransactionOnChainBlob)?.TransactionId?.ToString()
+        // In every state: BTCPay also notes a payment that was made from another wallet, while the payout still waits.
+        var proof = forward.Method == Method.Onchain
+            ? payoutHandlers.TryGet(payout.GetPayoutMethodId())?.ParseProof(payout) as PayoutTransactionOnChainBlob
             : null;
+        var txid = (proof?.TransactionId ?? proof?.Candidates?.FirstOrDefault())?.ToString();
         return new Payout(payout.Id, progress, txid);
     }
 

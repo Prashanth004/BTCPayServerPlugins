@@ -72,11 +72,13 @@ public class StoreTests
         Assert.InRange(forward.CreatedAt, DateTime.UtcNow.AddMinutes(-5), DateTime.UtcNow.AddMinutes(5));
         (forward.State, forward.DepositId, forward.Destination, forward.PayoutId, forward.Txid, forward.DepositStatus, forward.Euros, forward.Error) =
             (ForwardState.Created, "deposit", "lnbc1", "payout", "txid", "waiting", "49.12", "none");
+        forward.IsTxidReported = true;
         forward.ExpiresAt = new DateTime(2027, 1, 10, 12, 0, 0, DateTimeKind.Utc);
         Assert.True(await _store.Move(forward, ForwardState.Planned));
         Assert.True(!await _store.Move(forward, ForwardState.Planned), "moved from a state it is not in");
         var saved = Assert.Single(await _store.GetOpen(_shop));
         Assert.Equal(("deposit", "lnbc1", "payout", "txid"), (saved.DepositId, saved.Destination, saved.PayoutId, saved.Txid));
+        Assert.True(saved.IsTxidReported);
         Assert.Equal(("waiting", "49.12", "none"), (saved.DepositStatus, saved.Euros, saved.Error));
         Assert.Equal(forward.ExpiresAt, saved.ExpiresAt);
         saved.State = ForwardState.Converted;

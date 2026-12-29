@@ -123,12 +123,14 @@ public class BringinApiException(string message, HttpStatusCode? status, string?
     /// <summary>The key itself is refused: nothing works until the merchant does something.</summary>
     public bool IsAboutKey => Code is "1382" or "1383" or "1373";
     /// <summary>No answer, overloaded, or a proxy's page: the next request would end the same way.</summary>
-    public bool IsAway => Status is null or HttpStatusCode.TooManyRequests or HttpStatusCode.BadGateway or
+    public bool IsAway => (Status is HttpStatusCode.NotFound && Code is null or "404") || Status is null or HttpStatusCode.TooManyRequests or HttpStatusCode.BadGateway or
         HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout;
+    /// <summary>A 404 of the API itself about this deposit, not one of a proxy or of an API that is switched off.</summary>
+    public bool IsUnknownDeposit => Status is HttpStatusCode.NotFound && Code == "1376";
     /// <summary>
     /// The request was understood and refused, so asking the same again is pointless. Everything
     /// else (no answer, busy, a fault) may have been done or may work later.
     /// </summary>
-    public bool IsFinal => !IsAboutKey && Status is HttpStatusCode.BadRequest or HttpStatusCode.NotFound or
+    public bool IsFinal => !IsAboutKey && !IsAway && Status is HttpStatusCode.BadRequest or HttpStatusCode.NotFound or
         HttpStatusCode.PreconditionRequired || (Status is HttpStatusCode.Conflict && Reason is "other_request");
 }

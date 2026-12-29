@@ -12,11 +12,12 @@ public class FakeStore : IForwardStore
     public Func<DateTimeOffset> Clock = () => DateTimeOffset.UtcNow;
     /// <summary>Stops the "server" right after this many saves.</summary>
     public int? CrashAfter;
+    public CancellationTokenSource Server = new();
 
     private static Forward Copy(Forward f) => new()
     {
         Id = f.Id, StoreId = f.StoreId, Method = f.Method, State = f.State, AmountSats = f.AmountSats, DepositId = f.DepositId,
-        Destination = f.Destination, ExpiresAt = f.ExpiresAt, PayoutId = f.PayoutId, Txid = f.Txid,
+        Destination = f.Destination, ExpiresAt = f.ExpiresAt, PayoutId = f.PayoutId, Txid = f.Txid, IsTxidReported = f.IsTxidReported,
         DepositStatus = f.DepositStatus, Euros = f.Euros, Error = f.Error, CreatedAt = f.CreatedAt, UpdatedAt = f.UpdatedAt
     };
 
@@ -28,7 +29,7 @@ public class FakeStore : IForwardStore
         if (CrashAfter is { } left && (CrashAfter = left - 1) <= 0)
         {
             CrashAfter = null;
-            throw new ServerStopped();
+            throw new ServerStopped(Server);
         }
     }
 
@@ -88,7 +89,10 @@ public class FakeStore : IForwardStore
     }
 }
 
-public class ServerStopped : OperationCanceledException;
+public class ServerStopped : OperationCanceledException
+{
+    public ServerStopped(CancellationTokenSource server) => server.Cancel();
+}
 
 /// <summary>BTCPay Server's payouts and the wallet behind them.</summary>
 public class FakePayouts : IPayouts
@@ -105,6 +109,7 @@ public class FakePayouts : IPayouts
     public bool CancelWorks = true;
     /// <summary>The server stops after creating the payout, before anybody learns its id.</summary>
     public bool CrashAfterCreate;
+    public CancellationTokenSource Server = new();
     /// <summary>BTCPay throws for payouts of this method, e.g. because its indexer is down.</summary>
     public string? Broken;
 
@@ -113,7 +118,7 @@ public class FakePayouts : IPayouts
     public Task<string?> Create(Forward forward, CancellationToken ct)
     {
         if (forward.Method == Broken)
-            throw new InvalidOperationException("NBXplorer is down");
+            throw new TaskCanceledException("NBXplorer did not answer in time");
         if (All.Any(p => p.Destination == forward.Destination && p.Progress is PayoutProgress.Waiting or PayoutProgress.InProgress))
             return Task.FromResult<string?>(null);
         var entry = new Entry { Id = "payout_" + All.Count, ForwardId = forward.Id, Destination = forward.Destination!, Sats = forward.AmountSats };
@@ -121,7 +126,7 @@ public class FakePayouts : IPayouts
         if (CrashAfterCreate)
         {
             CrashAfterCreate = false;
-            throw new ServerStopped();
+            throw new ServerStopped(Server);
         }
         return Task.FromResult<string?>(entry.Id);
     }
@@ -179,7 +184,7 @@ public class FakeBringin : HttpMessageHandler
             return Reply(HttpStatusCode.Created, $$$"""{"depositId":"{{{id}}}","status":"waiting","method":"x","amountSats":{{{WrongAmount ?? amount}}},{{{where}}} }""");
         }
         if (UnknownDeposits)
-            return Reply(HttpStatusCode.NotFound, """{"errorCode":"BE:ERR:1376","errorMessage":"Deposit not found"}""");
+            return Reply(HttpStatusCode.NotFound, """{"errorCode":"1376","errorMessage":"Deposit not found"}""");
         return Reply(HttpStatusCode.OK, $$$"""{"depositId":"d","status":"{{{DepositStatus}}}","method":"x","amountSats":1,"eurosCredited":{{{(Euros is null ? "null" : $"\"{Euros}\"")}}} }""");
     }
 

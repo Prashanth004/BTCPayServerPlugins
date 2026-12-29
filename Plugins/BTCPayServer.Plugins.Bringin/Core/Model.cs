@@ -43,6 +43,8 @@ public class Forward
     public DateTime? ExpiresAt { get; set; }
     public string? PayoutId { get; set; }
     public string? Txid { get; set; }
+    /// <summary>Bringin knows the transaction.</summary>
+    public bool IsTxidReported { get; set; }
     /// <summary>As Bringin last reported it.</summary>
     public string? DepositStatus { get; set; }
     public string? Euros { get; set; }

@@ -20,7 +20,7 @@ Saving also switches on BTCPay Server's automated payout sending for the store.
 - **Lightning:** up to 950 euros per transfer. One payment is never split, so a single larger one stays in your wallet.
 - **Onchain:** from 950 euros. The store's hot wallet is verified as yours once, with one signed message.
 - If something fails, the payments stay in your wallet and are tried again. Before that Bringin is asked whether the
-  first payment arrived, so nothing is paid twice. You get a notification when it needs you.
+  first payment arrived, and a payment with a transaction is never repeated. You get a notification when it needs you.
 
 ## What it does not do
 
