@@ -12,6 +12,8 @@ public class BringinSettings
 
     /// <summary>The API key, encrypted with the keys of this server.</summary>
     public string ProtectedKey { get; set; } = "";
+    /// <summary>Bringin's id of the business. Names can be the same.</summary>
+    public string? BusinessId { get; set; }
     public string? Business { get; set; }
     public string? KeyName { get; set; }
     public DateTimeOffset? KeyExpiresAt { get; set; }
@@ -31,10 +33,11 @@ public class BringinSettings
     public bool WalletVerified { get; set; }
 
     /// <summary>
-    /// A server admin confirmed that the server's own Lightning node belongs to the business of this store.
-    /// Payments are declared to Bringin as coming from the merchant's own wallet, which a shared node is not.
+    /// The Lightning node that was confirmed to belong to the business. Payments are declared to Bringin as coming
+    /// from the merchant's own wallet, which a shared node or a custodial service is not. Another node has to be
+    /// confirmed again; the node of the server only a server admin can confirm.
     /// </summary>
-    public bool ServerNodeIsOurs { get; set; }
+    public string? OwnNode { get; set; }
 
     /// <summary>The problem the merchant was last told about, so they are told once.</summary>
     public string? NotifiedProblem { get; set; }

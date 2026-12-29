@@ -23,7 +23,7 @@
             {
                 <div class="alert alert-warning" role="alert">
                     This store was connected with an older version of the plugin. That connection does not work any more, and
-                    new payments stay in your wallet as Bitcoin until you connect with a new key.
+                    new payments stay in your wallet as Bitcoin until you connect with a new key. Delete the old key in Bringin.
                 </div>
             }
             <ol>
@@ -48,7 +48,7 @@
 }
 @if (settings.KeyExpiresAt is { } expires && expires < DateTimeOffset.UtcNow.AddDays(14))
 {
-    <div class="alert alert-warning" role="alert">Your API key expires on @expires.ToString("d MMMM yyyy"). Create a new one in Bringin and connect again.</div>
+    <div class="alert alert-warning" role="alert">Your API key expires on @expires.ToString("d MMMM yyyy"). Create a new one in Bringin and enter it below.</div>
 }
 
 <div class="row">
@@ -67,14 +67,21 @@
                 <span asp-validation-for="Form.LightningThreshold" class="text-danger"></span>
                 <div class="form-text">0 sends every payment at once. One transfer is at most 950 euros. A single payment above that stays in your wallet.</div>
             </div>
-            @if (Model.UsesServerNode)
+            @if (Model.Node is not null)
             {
                 <div class="form-group">
                     <div class="form-check">
-                        <input asp-for="Form.ServerNodeIsOurs" type="checkbox" class="form-check-input" disabled="@(!Model.CanConfirmServerNode)" />
-                        <label asp-for="Form.ServerNodeIsOurs" class="form-check-label">The Lightning node of this server belongs to @settings.Business</label>
+                        <input asp-for="Form.NodeIsOurs" type="checkbox" class="form-check-input" disabled="@(!Model.CanConfirmNode)" />
+                        <label asp-for="Form.NodeIsOurs" class="form-check-label">The Lightning node of this store belongs to @settings.Business</label>
                     </div>
-                    <div class="form-text">Each payment is declared as coming from your own wallet, so a node that several businesses share cannot be used. Only a server admin can confirm this.</div>
+                    <div class="form-text">
+                        Each payment is declared as coming from your own wallet. A node that several businesses share, or a
+                        service that holds the Bitcoin for you, cannot be used.
+                        @if (!Model.CanConfirmNode)
+                        {
+                            <text>This store uses the node of the server, so only a server admin can confirm this.</text>
+                        }
+                    </div>
                 </div>
             }
 
@@ -88,7 +95,7 @@
                 <input asp-for="Form.OnchainThreshold" type="number" min="950" step="any" class="form-control w-auto" />
                 <span asp-validation-for="Form.OnchainThreshold" class="text-danger"></span>
                 <div class="form-text">
-                    At least 950 euros. Needs a hot wallet.
+                    At least 950 euros after the network fee reserve. Needs a hot wallet.
                     @(settings.WalletVerified
                         ? "This wallet is verified as yours."
                         : "When you save, this server shares the wallet's public key with Bringin and signs one message to prove the wallet is yours. No payment is made.")
@@ -139,6 +146,23 @@
 <h3 class="mt-5 mb-3">Transfers to Bringin</h3>
 <partial name="Bringin/Forwards" model="Model.Forwards" />
 
-<form method="post" asp-action="Disconnect" asp-route-storeId="@Model.StoreId" class="mt-5" permission="@Policies.CanModifyStoreSettings">
-    <button type="submit" class="btn btn-outline-danger">Disconnect</button>
-</form>
+<div class="row mt-5" permission="@Policies.CanModifyStoreSettings">
+    <div class="col-xl-8 col-xxl-constrain">
+        <h3 class="mb-3">API key</h3>
+        <form method="post" asp-action="Connect" asp-route-storeId="@Model.StoreId">
+            <div class="form-group">
+                <label for="apiKey" class="form-label">New API key</label>
+                <input id="apiKey" name="apiKey" type="password" autocomplete="off" class="form-control" required />
+                <div class="form-text">Replaces the current key. Your settings and what is waiting stay as they are, unless the key belongs to another business.</div>
+            </div>
+            <button type="submit" class="btn btn-secondary">Replace key</button>
+        </form>
+        <form method="post" asp-action="Disconnect" asp-route-storeId="@Model.StoreId" class="mt-4">
+            <p class="form-text">
+                Disconnecting cancels transfers that have not been sent. What is waiting now stays in your wallet as Bitcoin
+                and is not sent later, even when you connect again.
+            </p>
+            <button type="submit" class="btn btn-outline-danger">Disconnect</button>
+        </form>
+    </div>
+</div>

@@ -13,7 +13,7 @@ using Microsoft.AspNetCore.Mvc;
 
 namespace BTCPayServer.Plugins.Bringin;
 
-[Authorize(AuthenticationSchemes = AuthenticationSchemes.Cookie, Policy = Policies.CanModifyStoreSettings)]
+[Authorize(AuthenticationSchemes = AuthenticationSchemes.Cookie, Policy = Policies.CanViewStoreSettings)]
 [AutoValidateAntiforgeryToken]
 [Route("plugins/{storeId}/Bringin")]
 public class BringinController(BringinService bringin, BtcPayPayouts payouts, IAuthorizationService authorization) : Controller
@@ -21,8 +21,11 @@ public class BringinController(BringinService bringin, BtcPayPayouts payouts, IA
     private StoreData Store => HttpContext.GetStoreData();
 
     [HttpGet("")]
-    [Authorize(AuthenticationSchemes = AuthenticationSchemes.Cookie, Policy = Policies.CanViewStoreSettings)]
     public async Task<IActionResult> Index(string storeId) => View(await Load(storeId, null));
+
+    /// <summary>The node of the server belongs to whoever runs the server, so only they can say whose it is.</summary>
+    private async Task<bool> CanConfirm(string? node) => node is not null && (node != BtcPayPayouts.ServerNode ||
+        (await authorization.AuthorizeAsync(User, null, Policies.CanModifyServerSettings)).Succeeded);
 
     private async Task<BringinViewModel> Load(string storeId, BringinForm? sent)
     {
@@ -32,8 +35,8 @@ public class BringinController(BringinService bringin, BtcPayPayouts payouts, IA
             StoreId = storeId,
             AppAddress = bringin.AppAddress,
             Settings = settings,
-            CanConfirmServerNode = (await authorization.AuthorizeAsync(User, null, Policies.CanModifyServerSettings)).Succeeded,
-            UsesServerNode = payouts.UsesServerNode(Store),
+            Node = payouts.NodeOf(Store),
+            CanConfirmNode = await CanConfirm(payouts.NodeOf(Store)),
             Form = sent ?? new BringinForm()
         };
         if (settings is null)
@@ -55,23 +58,26 @@ public class BringinController(BringinService bringin, BtcPayPayouts payouts, IA
                 Onchain = settings.OnchainSince is not null,
                 OnchainThreshold = settings.OnchainThreshold,
                 FeeReserve = settings.FeeReserve,
-                ServerNodeIsOurs = settings.ServerNodeIsOurs
+                NodeIsOurs = model.Node is not null && settings.OwnNode == model.Node
             };
         return model;
     }
 
     [HttpPost("connect")]
+    [Authorize(AuthenticationSchemes = AuthenticationSchemes.Cookie, Policy = Policies.CanModifyStoreSettings)]
     public async Task<IActionResult> Connect(string storeId, string? apiKey) =>
         Back(storeId, await bringin.Connect(storeId, apiKey ?? ""), "Connected. Choose below what is turned into euros.");
 
     [HttpPost("save")]
+    [Authorize(AuthenticationSchemes = AuthenticationSchemes.Cookie, Policy = Policies.CanModifyStoreSettings)]
     public async Task<IActionResult> Save(string storeId, [Bind(Prefix = "Form")] BringinForm form)
     {
         if (bringin.Get(storeId) is null)
             return RedirectToAction(nameof(Index), new { storeId });
         if (!ModelState.IsValid)
             return View(nameof(Index), await Load(storeId, form));
-        var isServerAdmin = (await authorization.AuthorizeAsync(User, null, Policies.CanModifyServerSettings)).Succeeded;
+        var node = payouts.NodeOf(Store);
+        var canConfirm = await CanConfirm(node);
         await bringin.Change(storeId, settings =>
         {
             // Only what arrives from now on: earlier payments were not meant for this.
@@ -80,8 +86,8 @@ public class BringinController(BringinService bringin, BtcPayPayouts payouts, IA
             settings.LightningThreshold = form.LightningThreshold;
             settings.OnchainThreshold = form.OnchainThreshold;
             settings.FeeReserve = form.FeeReserve;
-            if (isServerAdmin)
-                settings.ServerNodeIsOurs = form.ServerNodeIsOurs;
+            if (canConfirm)
+                settings.OwnNode = form.NodeIsOurs ? node : null;
         });
         if (form.Lightning)
             await payouts.SetUpSending(storeId, Method.Lightning);
@@ -96,6 +102,7 @@ public class BringinController(BringinService bringin, BtcPayPayouts payouts, IA
     }
 
     [HttpPost("forward-now")]
+    [Authorize(AuthenticationSchemes = AuthenticationSchemes.Cookie, Policy = Policies.CanModifyStoreSettings)]
     public async Task<IActionResult> ForwardNow(string storeId)
     {
         await bringin.ForwardNow(storeId);
@@ -103,6 +110,7 @@ public class BringinController(BringinService bringin, BtcPayPayouts payouts, IA
     }
 
     [HttpPost("keep")]
+    [Authorize(AuthenticationSchemes = AuthenticationSchemes.Cookie, Policy = Policies.CanModifyStoreSettings)]
     public async Task<IActionResult> Keep(string storeId, string method)
     {
         if (method is not (Method.Lightning or Method.Onchain))
@@ -112,10 +120,11 @@ public class BringinController(BringinService bringin, BtcPayPayouts payouts, IA
     }
 
     [HttpPost("disconnect")]
+    [Authorize(AuthenticationSchemes = AuthenticationSchemes.Cookie, Policy = Policies.CanModifyStoreSettings)]
     public async Task<IActionResult> Disconnect(string storeId)
     {
         await bringin.Disconnect(storeId);
-        return Back(storeId, null, "Disconnected. Revoke the key in Bringin if you do not need it any more.");
+        return Back(storeId, null, "Disconnected. New payments stay in your wallet as Bitcoin. Revoke the key in Bringin if you do not need it any more.");
     }
 
     private IActionResult Back(string storeId, string? problem, string success)
@@ -135,7 +144,7 @@ public class BringinForm
     public decimal OnchainThreshold { get; set; } = 950;
     [Range(0, 10, ErrorMessage = "Between 0 and 10 percent.")]
     public decimal FeeReserve { get; set; } = 1;
-    public bool ServerNodeIsOurs { get; set; }
+    public bool NodeIsOurs { get; set; }
 }
 
 public class BringinViewModel
@@ -145,8 +154,9 @@ public class BringinViewModel
     public BringinSettings? Settings { get; init; }
     public BringinForm Form { get; set; } = new();
     public bool HasOldConnection { get; set; }
-    public bool UsesServerNode { get; init; }
-    public bool CanConfirmServerNode { get; init; }
+    /// <summary>Null when the store has no Lightning node.</summary>
+    public string? Node { get; init; }
+    public bool CanConfirmNode { get; init; }
     public bool LightningSends { get; set; }
     public bool OnchainSends { get; set; }
     public long LightningWaiting { get; set; }
@@ -164,7 +174,7 @@ public class BringinViewModel
         (ForwardState.Created, _) => "Invoice received, not sent yet",
         (ForwardState.Sending, _) => "Being sent from your wallet",
         (ForwardState.Sent, "on_hold") => "Held for a check",
-        (ForwardState.Sent, "failed") => "Not converted",
+        (ForwardState.Sent, "needs_attention") => "Not converted yet",
         (ForwardState.Sent, _) => "Sent, being converted",
         (ForwardState.Converted, _) => "Euros are on your account",
         (ForwardState.Released, _) => "Not sent, stays in your wallet",

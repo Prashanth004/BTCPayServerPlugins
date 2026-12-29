@@ -18,7 +18,9 @@ public class BringinPlugin : BaseBTCPayServerPlugin
 
     public override void Execute(IServiceCollection services)
     {
-        services.AddHttpClient(HttpClient);
+        // The key goes to Bringin only, wherever an answer may point.
+        services.AddHttpClient(HttpClient)
+            .ConfigurePrimaryHttpMessageHandler(() => new System.Net.Http.HttpClientHandler { AllowAutoRedirect = false });
         services.AddSingleton<BtcPayPayouts>();
         services.AddSingleton<BringinService>();
         services.AddSingleton<IHostedService>(s => s.GetRequiredService<BringinService>());

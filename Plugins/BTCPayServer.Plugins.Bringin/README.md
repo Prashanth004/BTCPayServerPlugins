@@ -19,12 +19,15 @@ Saving also switches on BTCPay Server's automated payout sending for the store.
   a normal payout, which you see under **Payouts**. The euros follow within minutes.
 - **Lightning:** up to 950 euros per transfer. One payment is never split, so a single larger one stays in your wallet.
 - **Onchain:** from 950 euros. The store's hot wallet is verified as yours once, with one signed message.
-- If something fails, the payments stay in your wallet and are tried again. You get a notification when it needs you.
+- If something fails, the payments stay in your wallet and are tried again. Before that Bringin is asked whether the
+  first payment arrived, so nothing is paid twice. You get a notification when it needs you.
 
 ## What it does not do
 
-- It does not use a Lightning node that several businesses share: payments are declared as coming from your own
-  wallet. If the server's node belongs to your business, a server admin can confirm that on the page.
+- It does not use a Lightning node that several businesses share, or a service that holds the Bitcoin for you:
+  payments are declared as coming from your own wallet, and you confirm that on the page. For the server's own node a
+  server admin has to confirm it, and has to be a member of the store.
+- It does not follow refunds: what a customer paid is forwarded even when you pay it back later from the wallet.
 - Onchain forwarding does not work with watch-only, multisig, Taproot or wrapped SegWit wallets.
 - Payments from before you switched it on stay in your wallet.
 

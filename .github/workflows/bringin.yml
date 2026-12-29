@@ -32,3 +32,11 @@ jobs:
         with:
           dotnet-version: 10.0.x
       - run: dotnet test BTCPayServer.Plugins.Bringin.Tests -c Release
+      # A file for Server settings, Plugins, Upload plugin on a test server.
+      - run: |
+          dotnet publish Plugins/BTCPayServer.Plugins.Bringin -c Release -o build
+          dotnet run --project submodules/btcpayserver/BTCPayServer.PluginPacker -c Release -- build BTCPayServer.Plugins.Bringin package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BTCPayServer.Plugins.Bringin
+          path: package/**/*.btcpay

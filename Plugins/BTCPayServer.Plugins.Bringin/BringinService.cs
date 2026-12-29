@@ -70,7 +70,7 @@ public class BringinService : EventHostedServiceBase
             await connection.OpenAsync();
             return connection;
         });
-        _engine = new ForwardEngine(_forwards, payouts);
+        _engine = new ForwardEngine(_forwards, payouts, log: e => logger.LogError(e, "Bringin: a step failed"));
     }
 
     protected override void SubscribeToEvents()
@@ -82,10 +82,6 @@ public class BringinService : EventHostedServiceBase
 
     public override async Task StartAsync(CancellationToken cancellationToken)
     {
-        await _forwards.CreateTables();
-        foreach (var (storeId, settings) in await _stores.GetSettingsAsync<BringinSettings>(BringinSettings.Name))
-            if (settings is not null)
-                _connected[storeId] = settings;
         await base.StartAsync(cancellationToken);
         _rounds = RunRounds();
     }
@@ -99,20 +95,35 @@ public class BringinService : EventHostedServiceBase
     private async Task RunRounds()
     {
         using var timer = new PeriodicTimer(Round);
+        var isLoaded = false;
         var caughtUp = DateTimeOffset.MinValue;
         do
         {
-            // At the start, and every hour in case an event was missed.
-            var catchUp = DateTimeOffset.UtcNow - caughtUp > TimeSpan.FromHours(1);
-            await Parallel.ForEachAsync(_connected.Keys, new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = CancellationToken },
-                async (storeId, _) =>
+            try
+            {
+                // Not at the start of the server: a database that is slow for a moment must not stop the plugin.
+                if (!isLoaded)
                 {
-                    if (catchUp)
+                    await _forwards.CreateTables();
+                    foreach (var (storeId, settings) in await _stores.GetSettingsAsync<BringinSettings>(BringinSettings.Name))
+                        if (settings is not null)
+                            _connected.TryAdd(storeId, settings);
+                    isLoaded = true;
+                }
+                // At the start, and every hour in case an event was missed.
+                var catchUp = DateTimeOffset.UtcNow - caughtUp > TimeSpan.FromHours(1);
+                if (catchUp)
+                    foreach (var storeId in _connected.Keys)
                         await Guard(storeId, () => FindMissedPayments(storeId));
-                    await Run(storeId);
-                });
-            if (catchUp)
-                caughtUp = DateTimeOffset.UtcNow;
+                await Parallel.ForEachAsync(_connected.Keys, new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = CancellationToken },
+                    async (storeId, _) => await Run(storeId));
+                if (catchUp)
+                    caughtUp = DateTimeOffset.UtcNow;
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                _logger.LogError(e, "Bringin: the round failed and is repeated in a minute");
+            }
         } while (await timer.WaitForNextTickAsync(CancellationToken));
     }
 
@@ -133,7 +144,8 @@ public class BringinService : EventHostedServiceBase
     {
         switch (evt)
         {
-            case StoreEvent.Removed removed when _connected.TryRemove(removed.StoreId, out _):
+            case StoreEvent.Removed removed:
+                _connected.TryRemove(removed.StoreId, out _);
                 using (await _locks.LockAsync(removed.StoreId, cancellationToken))
                     await _forwards.RemoveStore(removed.StoreId);
                 break;
@@ -170,14 +182,24 @@ public class BringinService : EventHostedServiceBase
     {
         if (!_connected.TryGetValue(storeId, out var settings) || (settings.LightningSince ?? settings.OnchainSince) is null)
             return;
-        var invoices = await _invoices.GetInvoices(new InvoiceQuery
+        const int page = 200;
+        var since = DateTimeOffset.UtcNow - CatchUp;
+        for (var skip = 0;; skip += page)
         {
-            StoreId = [storeId],
-            Status = [nameof(InvoiceStatus.Settled)],
-            StartDate = DateTimeOffset.UtcNow - CatchUp
-        }, CancellationToken);
-        foreach (var invoice in invoices)
-            await NotePayments(invoice);
+            var invoices = await _invoices.GetInvoices(new InvoiceQuery
+            {
+                StoreId = [storeId],
+                Status = [nameof(InvoiceStatus.Settled)],
+                StartDate = since,
+                OrderByDesc = false,
+                Skip = skip,
+                Take = page
+            }, CancellationToken);
+            foreach (var invoice in invoices)
+                await NotePayments(invoice);
+            if (invoices.Length < page)
+                return;
+        }
     }
 
     /// <summary>Never waits, so one store cannot hold up the events of the others.</summary>
@@ -196,17 +218,22 @@ public class BringinService : EventHostedServiceBase
         var store = await _stores.FindStore(storeId);
         if (store is null)
             return;
-        ForwardPlanner.Rules Rules(decimal threshold) => new(threshold, settings.FeeReserve, now);
-        StoreReport report;
-        if (Unprotect(settings) is { } key)
-            report = await _engine.Run(new StoreConfig(storeId, store.StoreName, CreateApi(key),
-                settings.LightningSince is null ? null : Rules(settings.LightningThreshold),
-                settings.OnchainSince is null ? null : Rules(settings.OnchainThreshold), settings.WalletId), CancellationToken);
-        else
-            report = StoreReport.Fine with { Problem = "The saved API key cannot be read on this server. Connect again." };
+        var report = ConfigOf(storeId, store.StoreName, settings, now) is { } config
+            ? await _engine.Run(config, CancellationToken)
+            : StoreReport.Fine with { Problem = "The saved API key cannot be read on this server. Enter a key again." };
         _reports[storeId] = report;
         await Tell(storeId, settings, report);
     });
+
+    private StoreConfig? ConfigOf(string storeId, string name, BringinSettings settings, bool now = false)
+    {
+        ForwardPlanner.Rules Rules(decimal threshold) => new(threshold, settings.FeeReserve, now);
+        return Unprotect(settings) is { } key
+            ? new StoreConfig(storeId, name, CreateApi(key),
+                settings.LightningSince is null ? null : Rules(settings.LightningThreshold),
+                settings.OnchainSince is null ? null : Rules(settings.OnchainThreshold), settings.WalletId)
+            : null;
+    }
 
     /// <summary>One notification when something stops, not one a minute. Short outages are not news.</summary>
     private readonly ConcurrentDictionary<string, (string Problem, DateTimeOffset Since)> _troubles = new();
@@ -244,11 +271,13 @@ public class BringinService : EventHostedServiceBase
         }
     }
 
-    private Uri ApiAddress => new(_payouts.Network.NBitcoinNetwork.ChainName == ChainName.Mainnet
+    private bool IsLive => _payouts.Network.NBitcoinNetwork.ChainName == ChainName.Mainnet;
+
+    private Uri ApiAddress => new(IsLive
         ? "https://api.bringin.xyz"
         : "https://dev.bringin.xyz");
 
-    public Uri AppAddress => new(_payouts.Network.NBitcoinNetwork.ChainName == ChainName.Mainnet
+    public Uri AppAddress => new(IsLive
         ? "https://app.bringin.xyz"
         : "https://dev-app.bringin.xyz");
 
@@ -257,6 +286,7 @@ public class BringinService : EventHostedServiceBase
         var client = _http.CreateClient(BringinPlugin.HttpClient);
         client.BaseAddress = ApiAddress;
         client.Timeout = TimeSpan.FromSeconds(30);
+        client.MaxResponseContentBufferSize = 256 * 1024;
         return new BringinApi(client, key);
     }
 
@@ -282,8 +312,8 @@ public class BringinService : EventHostedServiceBase
     public async Task<string?> Connect(string storeId, string key)
     {
         key = key.Trim();
-        if (!BringinApi.LooksLikeKey(key))
-            return "This is not a key of the new Bringin API. It starts with brg_live_. Keys of older versions do not work here.";
+        if (!BringinApi.LooksLikeKey(key, IsLive))
+            return $"This is not a key of the new Bringin API. It starts with {(IsLive ? "brg_live_" : "brg_test_")}. Keys of older versions do not work here.";
         BringinApi.KeyInfo info;
         try
         {
@@ -295,12 +325,13 @@ public class BringinService : EventHostedServiceBase
         }
         if (!info.OwnWalletsConfirmed || !info.Scopes.Contains("deposits:create") || !info.Scopes.Contains("deposits:read"))
             return "This key cannot create deposits. Make a new one in Bringin and confirm that payments come from your own wallets.";
+        // Another business: what was ordered, verified and confirmed for the one before says nothing here.
+        if (Get(storeId) is { BusinessId: { } before } && before != info.BusinessId)
+            await Disconnect(storeId);
         await Change(storeId, settings =>
         {
             settings.ProtectedKey = _protector.Protect(key);
-            // Another business: what was verified there says nothing here.
-            if (settings.Business is not null && settings.Business != info.Business)
-                (settings.WalletId, settings.WalletVerified, settings.OnchainSince) = (null, false, null);
+            settings.BusinessId = info.BusinessId;
             settings.Business = info.Business;
             settings.KeyName = info.KeyName;
             settings.KeyExpiresAt = info.ExpiresAt;
@@ -334,10 +365,12 @@ public class BringinService : EventHostedServiceBase
     {
         using (await _locks.LockAsync(storeId, CancellationToken))
         {
+            // First, while the key is there to ask whether something has arrived.
+            if (Get(storeId) is { } settings)
+                await _engine.Stop(ConfigOf(storeId, "", settings) ?? new StoreConfig(storeId, "", CreateApi("unreadable"), null, null, null), CancellationToken);
+            await _stores.UpdateSetting<BringinSettings>(storeId, BringinSettings.Name, null);
             _connected.TryRemove(storeId, out _);
             _reports.TryRemove(storeId, out _);
-            await _stores.UpdateSetting<BringinSettings>(storeId, BringinSettings.Name, null);
-            await _engine.Stop(storeId, CancellationToken);
             foreach (var method in new[] { Method.Lightning, Method.Onchain })
                 await _forwards.KeepWaiting(storeId, method);
         }
@@ -365,7 +398,7 @@ public class BringinService : EventHostedServiceBase
         {
             var declared = await api.DeclareWallet(wallet.Xpub, wallet.ScriptType, CancellationToken);
             if (!declared.IsVerified && declared.Proof is { } proof)
-                declared = await api.VerifyWallet(declared.WalletId, WalletProof.Sign(wallet.AccountKey, wallet.ScriptType,
+                declared = await api.VerifyWallet(declared.WalletId, WalletProof.Sign(wallet.AccountKey, wallet.ScriptType, settings.BusinessId ?? "",
                     proof.Address, proof.Message, _payouts.Network.NBitcoinNetwork), CancellationToken);
             await Change(storeId, s => (s.WalletId, s.WalletDerivation, s.WalletVerified) = (declared.WalletId, wallet.Derivation, declared.IsVerified));
             return declared.IsVerified ? null : "The signature was accepted and is being checked. Try again in a few minutes.";

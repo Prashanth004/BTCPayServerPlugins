@@ -27,9 +27,8 @@ public class BringinApi
     }
 
     /// <summary>A key of the new API. The old ones look different and do not work here.</summary>
-    public static bool LooksLikeKey(string? key) =>
-        key is not null && key.Length == 52 &&
-        (key.StartsWith("brg_live_", StringComparison.Ordinal) || key.StartsWith("brg_test_", StringComparison.Ordinal));
+    public static bool LooksLikeKey(string? key, bool isLive) =>
+        key is not null && key.Length == 52 && key.StartsWith(isLive ? "brg_live_" : "brg_test_", StringComparison.Ordinal);
 
     public Task<KeyInfo> GetKeyInfo(CancellationToken ct = default) =>
         Send<KeyInfo>(HttpMethod.Get, "me", null, null, ct);
@@ -85,7 +84,7 @@ public class BringinApi
                 throw new BringinApiException(error?.ErrorMessage ?? "Bringin refused the request.", response.StatusCode,
                     error?.ErrorCode, ReasonOf(error));
             }
-            catch (JsonException e)
+            catch (Exception e) when (e is JsonException or HttpRequestException or InvalidOperationException or NotSupportedException or System.IO.IOException)
             {
                 // A proxy's page, not an answer of the API.
                 throw new BringinApiException($"Bringin gave an unexpected answer ({(int)response.StatusCode}).",
@@ -102,7 +101,7 @@ public class BringinApi
 
     private record ErrorAnswer(string? ErrorMessage, string? ErrorCode, JsonElement? ErrorDetails);
 
-    public record KeyInfo(string Business, string KeyName, string[] Scopes, DateTimeOffset ExpiresAt, bool OwnWalletsConfirmed, string YourIp);
+    public record KeyInfo(string BusinessId, string Business, string KeyName, string[] Scopes, DateTimeOffset ExpiresAt, bool OwnWalletsConfirmed, string YourIp);
     public record DepositOptions(bool AutoSwapActive, decimal EurosPerBitcoin, Limits Lightning, Limits Onchain);
     public record Limits(long MinimumSats, long? MaximumSats, decimal MinimumEuros, decimal? MaximumEuros);
     public record Deposit(string DepositId, string Method, string Status, long AmountSats, string? EurosCredited,
@@ -123,6 +122,9 @@ public class BringinApiException(string message, HttpStatusCode? status, string?
 
     /// <summary>The key itself is refused: nothing works until the merchant does something.</summary>
     public bool IsAboutKey => Code is "1382" or "1383" or "1373";
+    /// <summary>No answer, overloaded, or a proxy's page: the next request would end the same way.</summary>
+    public bool IsAway => Status is null or HttpStatusCode.TooManyRequests or HttpStatusCode.BadGateway or
+        HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout;
     /// <summary>
     /// The request was understood and refused, so asking the same again is pointless. Everything
     /// else (no answer, busy, a fault) may have been done or may work later.

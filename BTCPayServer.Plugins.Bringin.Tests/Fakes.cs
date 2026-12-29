@@ -88,7 +88,7 @@ public class FakeStore : IForwardStore
     }
 }
 
-public class ServerStopped : Exception;
+public class ServerStopped : OperationCanceledException;
 
 /// <summary>BTCPay Server's payouts and the wallet behind them.</summary>
 public class FakePayouts : IPayouts
@@ -105,11 +105,15 @@ public class FakePayouts : IPayouts
     public bool CancelWorks = true;
     /// <summary>The server stops after creating the payout, before anybody learns its id.</summary>
     public bool CrashAfterCreate;
+    /// <summary>BTCPay throws for payouts of this method, e.g. because its indexer is down.</summary>
+    public string? Broken;
 
     public Task<string?> WhyNot(string storeId, string method, CancellationToken ct) => Task.FromResult(Blocked);
 
     public Task<string?> Create(Forward forward, CancellationToken ct)
     {
+        if (forward.Method == Broken)
+            throw new InvalidOperationException("NBXplorer is down");
         if (All.Any(p => p.Destination == forward.Destination && p.Progress is PayoutProgress.Waiting or PayoutProgress.InProgress))
             return Task.FromResult<string?>(null);
         var entry = new Entry { Id = "payout_" + All.Count, ForwardId = forward.Id, Destination = forward.Destination!, Sats = forward.AmountSats };

@@ -22,6 +22,15 @@ public class EngineTests
     private Task<StoreReport> Run() => new ForwardEngine(_store, _payouts, () => _now).Run(new StoreConfig("shop", "Web shop",
         new BringinApi(new HttpClient(_bringin) { BaseAddress = new Uri("https://bringin.test") }, "k"), _lightning, _onchain, "wallet"));
 
+    private Task<StoreReport> RunLater(double minutes = 1)
+    {
+        _now = _now.AddMinutes(minutes);
+        return Run();
+    }
+
+    private Task Stop() => new ForwardEngine(_store, _payouts, () => _now).Stop(new StoreConfig("shop", "Web shop",
+        new BringinApi(new HttpClient(_bringin) { BaseAddress = new Uri("https://bringin.test") }, "k"), null, null, null));
+
     private Forward Only => Assert.Single(_store.Forwards);
 
     /// <summary>What must hold whatever happens: no payment in two forwards, no more paid than came in.</summary>
@@ -50,9 +59,9 @@ public class EngineTests
         await Run();
         Assert.Equal(ForwardState.Sent, Only.State);
         (_bringin.DepositStatus, _bringin.Euros) = ("converted", "49.12");
-        await Run();
+        await RunLater();
         Assert.Equal((ForwardState.Converted, "49.12"), (Only.State, Only.Euros));
-        await Run();
+        await RunLater();
         Assert.Single(_payouts.All);
         NothingTwice();
     }
@@ -104,7 +113,7 @@ public class EngineTests
             test._store.CrashAfter = stop;
             for (var round = 0; round < 6; round++)
             {
-                try { await test.Run(); }
+                try { await test.RunLater(); }
                 catch (ServerStopped) { }
                 foreach (var payout in test._payouts.All)
                     payout.Progress = PayoutProgress.Paid;
@@ -259,7 +268,7 @@ public class EngineTests
     {
         _store.Add("a", 50_000);
         _bringin.AutoSwap = false;
-        Assert.Contains("Auto-swap is off", (await Run()).Problem);
+        Assert.Contains("Auto-swap is off", (await Run()).LightningProblem);
         Assert.Empty(_store.Forwards);
     }
 
@@ -321,8 +330,9 @@ public class EngineTests
         _store.Add("a", 50_000);
         await Run();
         _payouts.All[0].Progress = PayoutProgress.Paid;
-        _bringin.DepositStatus = "on_hold";
         await Run();
+        _bringin.DepositStatus = "on_hold";
+        await RunLater();
         Assert.Equal(ForwardState.Sent, Only.State);
         Assert.Contains("checking", Only.Error);
         _store.Add("b", 30_000);
@@ -335,7 +345,7 @@ public class EngineTests
     {
         _store.Add("a", 50_000);
         await Run();
-        await new ForwardEngine(_store, _payouts, () => _now).Stop("shop");
+        await Stop();
         Assert.Equal(ForwardState.Released, Only.State);
         Assert.Equal(PayoutProgress.Cancelled, Assert.Single(_payouts.All).Progress);
     }
@@ -346,7 +356,7 @@ public class EngineTests
         _store.Add("a", 50_000);
         await Run();
         _payouts.All[0].Progress = PayoutProgress.InProgress;
-        await new ForwardEngine(_store, _payouts, () => _now).Stop("shop");
+        await Stop();
         Assert.Equal(ForwardState.Sending, Only.State);
         Assert.Empty(await _store.GetWaiting("shop", Method.Lightning));
     }
@@ -357,8 +367,9 @@ public class EngineTests
         _store.Add("a", 50_000);
         await Run();
         _payouts.All[0].Progress = PayoutProgress.Paid;
+        await Run();
         _bringin.UnknownDeposits = true;
-        var report = await Run();
+        var report = await RunLater();
         Assert.Equal(ForwardState.Sent, Only.State);
         Assert.Contains("another Bringin connection", Only.Error);
         Assert.Null(report.Problem);
@@ -366,5 +377,132 @@ public class EngineTests
         await Run();
         Assert.Equal(2, _payouts.All.Count);
         NothingTwice();
+    }
+
+    [Fact]
+    public async Task A_payment_that_arrived_is_never_sent_again_whatever_BTCPay_says()
+    {
+        // Paid by hand and then cancelled, or marked as unpaid after a crash of the node.
+        foreach (var progress in new[] { PayoutProgress.Cancelled, PayoutProgress.Waiting })
+        {
+            var test = new EngineTests();
+            test._store.Add("a", 50_000);
+            await test.Run();
+            test._payouts.All[0].Progress = progress;
+            test._bringin.DepositStatus = "received";
+            await test.RunLater(20);
+            Assert.Equal(ForwardState.Sent, test.Only.State);
+            await test.RunLater(20);
+            Assert.Single(test._payouts.All);
+        }
+    }
+
+    [Fact]
+    public async Task Nothing_is_released_while_Bringin_cannot_say_whether_it_arrived()
+    {
+        _store.Add("a", 50_000);
+        await Run();
+        _payouts.All[0].Progress = PayoutProgress.Cancelled;
+        _bringin.Answer = (HttpStatusCode.BadGateway, "");
+        await RunLater();
+        Assert.Equal(ForwardState.Sending, Only.State);
+        _bringin.Answer = null;
+        await RunLater();
+        Assert.Equal(ForwardState.Released, _store.Forwards[0].State);
+    }
+
+    [Fact]
+    public async Task Payments_that_hang_on_the_node_are_shown_and_do_not_stop_new_ones()
+    {
+        for (var i = 0; i < 5; i++)
+        {
+            _store.Add("old" + i, 50_000);
+            await Run();
+            _payouts.All[i].Progress = PayoutProgress.InProgress;
+        }
+        Assert.Equal(5, _payouts.All.Count);
+        _store.Add("new", 50_000);
+        await Run();
+        Assert.Equal(5, _payouts.All.Count);
+        var report = await RunLater(60);
+        Assert.Equal(6, _payouts.All.Count);
+        Assert.Contains("still open on your node", report.LightningProblem);
+        _bringin.DepositStatus = "converted";
+        report = await RunLater();
+        Assert.Null(report.LightningProblem);
+        Assert.Equal(6, _payouts.All.Count);
+        NothingTwice();
+    }
+
+    [Fact]
+    public async Task An_onchain_payment_that_does_not_go_out_is_shown_and_tried_again_after_a_day()
+    {
+        _lightning = null;
+        _onchain = new(0m, 0m);
+        _store.Add("a", 1_000_000, Method.Onchain);
+        Assert.Null((await Run()).OnchainProblem);
+        Assert.Contains("enough Bitcoin", (await RunLater(121)).OnchainProblem);
+        Assert.Equal(ForwardState.Sending, Only.State);
+        await RunLater(24 * 60);
+        Assert.Equal(ForwardState.Released, _store.Forwards[0].State);
+        Assert.Equal(PayoutProgress.Cancelled, _payouts.All[0].Progress);
+        await RunLater(6);
+        Assert.Equal(ForwardState.Sending, _store.Forwards[1].State);
+        NothingTwice();
+    }
+
+    [Fact]
+    public async Task Trouble_with_onchain_does_not_stop_Lightning()
+    {
+        _onchain = new(0m, 0m);
+        _payouts.Broken = Method.Onchain;
+        _store.Add("a", 1_000_000, Method.Onchain);
+        await Run();
+        _store.Add("b", 50_000);
+        var report = await Run();
+        Assert.Contains("BTCPay Server could not complete a step", report.Problem);
+        Assert.Equal(50_000 * 99 / 100, Assert.Single(_payouts.All).Sats);
+    }
+
+    [Fact]
+    public async Task While_Bringin_is_away_it_is_asked_once_a_round()
+    {
+        for (var i = 0; i < 5; i++)
+        {
+            _store.Add("p" + i, 50_000);
+            await Run();
+            _payouts.All[i].Progress = PayoutProgress.Paid;
+            await Run();
+        }
+        _bringin.Answer = (HttpStatusCode.TooManyRequests, """{"errorMessage":"Too many requests."}""");
+        _bringin.Calls.Clear();
+        await RunLater();
+        Assert.Single(_bringin.Calls);
+    }
+
+    [Fact]
+    public async Task A_deposit_is_asked_about_once_a_minute_however_often_the_shop_sells()
+    {
+        _store.Add("a", 50_000);
+        await Run();
+        _payouts.All[0].Progress = PayoutProgress.Paid;
+        await Run();
+        _bringin.Calls.Clear();
+        for (var i = 0; i < 10; i++)
+            await RunLater(0.1);
+        Assert.Equal(1, _bringin.Calls.Count(c => c.StartsWith("GET deposits/")));
+    }
+
+    [Fact]
+    public async Task Switched_off_before_the_payout_exists_nothing_is_paid()
+    {
+        _store.Add("a", 50_000);
+        _store.CrashAfter = 2;
+        await Assert.ThrowsAsync<ServerStopped>(Run);
+        Assert.Equal(ForwardState.Created, Only.State);
+        _lightning = null;
+        await Run();
+        Assert.Equal(ForwardState.Released, Only.State);
+        Assert.Empty(_payouts.All);
     }
 }

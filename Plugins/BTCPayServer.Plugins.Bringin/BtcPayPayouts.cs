@@ -1,6 +1,8 @@
 #nullable enable
 using System;
 using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using BTCPayServer.Client.Models;
@@ -54,27 +56,37 @@ public class BtcPayPayouts(
         var settings = await stores.GetSettingAsync<BringinSettings>(storeId, BringinSettings.Name);
         if (store is null || settings is null)
             return "The store is not connected.";
-        var wallet = method == Method.Lightning ? LightningProblem(store, settings) : OnchainProblem(store, settings);
+        var wallet = method == Method.Lightning ? await LightningProblem(store, settings) : OnchainProblem(store, settings);
         return wallet ?? (await FindProcessor(storeId, method) is null
             ? "Automatic sending is not set up yet. Switch it on under Bringin in this store."
             : null);
     }
 
-    private string? LightningProblem(StoreData store, BringinSettings settings)
+    private async Task<string?> LightningProblem(StoreData store, BringinSettings settings)
     {
         var node = store.GetPaymentMethodConfig<LightningPaymentMethodConfig>(PaymentTypes.LN.GetPaymentMethodId("BTC"), handlers);
         if (node is null)
             return "This store has no Lightning node.";
-        return UsesServerNode(node) && !settings.ServerNodeIsOurs
-            ? "This store uses the Lightning node of the server. Bringin accepts payments only from your own node. If the node belongs to your business, a server admin can confirm it."
+        if (settings.OwnNode != Fingerprint(node))
+            return node.IsInternalNode
+                ? "This store uses the Lightning node of the server. Bringin accepts payments only from your own node. If the node belongs to your business, a server admin who is a member of this store can confirm it."
+                : "Confirm below that the Lightning node of this store belongs to your business.";
+        // BTCPay's own rule: it pays from the server's node only for stores of a server admin.
+        return node.IsInternalNode && !await stores.InternalNodePayoutAuthorized(store.Id)
+            ? "BTCPay Server pays from the node of the server only for stores that have a server admin as a member."
             : null;
     }
 
-    private static bool UsesServerNode(LightningPaymentMethodConfig node) => node.IsInternalNode;
+    private static string Fingerprint(LightningPaymentMethodConfig node) => node.IsInternalNode
+        ? ServerNode
+        : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(node.ConnectionString ?? "")));
 
-    public bool UsesServerNode(StoreData store) =>
-        store.GetPaymentMethodConfig<LightningPaymentMethodConfig>(PaymentTypes.LN.GetPaymentMethodId("BTC"), handlers) is { } node &&
-        UsesServerNode(node);
+    /// <summary>The store's Lightning node as it is remembered once confirmed. Null when there is none.</summary>
+    public string? NodeOf(StoreData store) =>
+        store.GetPaymentMethodConfig<LightningPaymentMethodConfig>(PaymentTypes.LN.GetPaymentMethodId("BTC"), handlers) is { } node
+            ? Fingerprint(node)
+            : null;
+    public const string ServerNode = "server";
 
     private string? OnchainProblem(StoreData store, BringinSettings settings)
     {
@@ -166,7 +178,8 @@ public class BtcPayPayouts(
                 Stores = [forward.StoreId],
                 IncludeArchived = true
             })).FirstOrDefault();
-        var since = new DateTimeOffset(DateTime.SpecifyKind(forward.CreatedAt, DateTimeKind.Utc)).AddMinutes(-5);
+        // A day earlier: the clock of the database may differ.
+        var since = new DateTimeOffset(DateTime.SpecifyKind(forward.CreatedAt, DateTimeKind.Utc)).AddDays(-1);
         return (await payouts.GetPayouts(new PullPaymentHostedService.PayoutQuery
         {
             Stores = [forward.StoreId],
@@ -252,6 +265,6 @@ public class BtcPayPayouts(
         }
         var saved = new TaskCompletionSource();
         events.Publish(new PayoutProcessorUpdated { Id = data.Id, Data = data, Processed = saved });
-        await saved.Task;
+        await saved.Task.WaitAsync(TimeSpan.FromSeconds(30));
     }
 }
