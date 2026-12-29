@@ -1,8 +1,6 @@
 #nullable enable
 using System;
 using System.Linq;
-using System.Security.Cryptography;
-using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using BTCPayServer.Client.Models;
@@ -20,6 +18,7 @@ using BTCPayServer.Plugins.Bringin.Core;
 using BTCPayServer.Services;
 using BTCPayServer.Services.Invoices;
 using BTCPayServer.Services.Stores;
+using BTCPayServer.Services.Wallets;
 using NBitcoin;
 using NBXplorer;
 using NBXplorer.DerivationStrategy;
@@ -40,6 +39,7 @@ public class BtcPayPayouts(
     BTCPayNetworkJsonSerializerSettings serializers,
     BTCPayNetworkProvider networks,
     ExplorerClientProvider explorers,
+    BTCPayWalletProvider wallets,
     EventAggregator events) : IPayouts
 {
     /// <summary>In the payout's metadata, to find it again when its id was not saved.</summary>
@@ -50,55 +50,53 @@ public class BtcPayPayouts(
     private static PayoutMethodId PayoutMethodOf(string method) =>
         (method == Method.Lightning ? PayoutTypes.LN : PayoutTypes.CHAIN).GetPayoutMethodId("BTC");
 
-    public async Task<string?> WhyNot(string storeId, string method, CancellationToken ct)
+    public async Task<Funds?> Spendable(string storeId, string method, CancellationToken ct)
     {
         var store = await stores.FindStore(storeId);
-        var settings = await stores.GetSettingAsync<BringinSettings>(storeId, BringinSettings.Name);
-        if (store is null || settings is null)
-            return "The store is not connected.";
-        var wallet = method == Method.Lightning ? await LightningProblem(store, settings) : OnchainProblem(store, settings);
-        return wallet ?? (await FindProcessor(storeId, method) is null
-            ? "Automatic sending is not set up yet. Switch it on under Bringin in this store."
-            : null);
+        if (store is null || await FindProcessor(storeId, method) is null)
+            return null;
+        if (method == Method.Onchain)
+        {
+            var settings = await stores.GetSettingAsync<BringinSettings>(storeId, BringinSettings.Name);
+            var wallet = GetWallet(store);
+            if (wallet is not { IsHotWallet: true } || settings is not { WalletVerified: true } ||
+                settings.WalletDerivation != wallet.AccountDerivation.ToString())
+                return null;
+            var coins = await wallets.GetWallet(Network).GetUnspentCoins(wallet.AccountDerivation, true, ct);
+            return new Funds(coins.Sum(c => c.Value is Money value ? value.Satoshi : 0));
+        }
+        if (!await HasLightning(store) || GetNode(store) is not { } node)
+            return null;
+        var isShared = node.IsInternalNode && (await stores.GetStores()).Any(s => s.Id != storeId && GetNode(s) is { IsInternalNode: true });
+        // A node that never answers must not hold up the other stores.
+        using var patience = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        patience.CancelAfter(TimeSpan.FromSeconds(10));
+        try
+        {
+            var balance = await ((LightningLikePaymentHandler)handlers[LightningId]).CreateLightningClient(node)
+                .GetBalance(patience.Token).WaitAsync(patience.Token);
+            if (balance?.OffchainBalance?.Local is { } local)
+                return new Funds(local.MilliSatoshi / 1000, isShared);
+        }
+        // Not every node tells. Then a payment that it cannot make fails, and is tried again.
+        catch (NotSupportedException) { }
+        return new Funds(long.MaxValue / 1000, isShared);
     }
 
-    private async Task<string?> LightningProblem(StoreData store, BringinSettings settings)
-    {
-        var node = store.GetPaymentMethodConfig<LightningPaymentMethodConfig>(PaymentTypes.LN.GetPaymentMethodId("BTC"), handlers);
-        if (node is null)
-            return "This store has no Lightning node.";
-        if (settings.OwnNode != Fingerprint(node))
-            return node.IsInternalNode
-                ? "This store uses the Lightning node of the server. Bringin accepts payments only from your own node. If the node belongs to your business, a server admin who is a member of this store can confirm it."
-                : "Confirm below that the Lightning node of this store belongs to your business.";
-        // BTCPay's own rule: it pays from the server's node only for stores of a server admin.
-        return node.IsInternalNode && !await stores.InternalNodePayoutAuthorized(store.Id)
-            ? "BTCPay Server pays from the node of the server only for stores that have a server admin as a member."
-            : null;
-    }
+    private static readonly PaymentMethodId LightningId = PaymentTypes.LN.GetPaymentMethodId("BTC");
 
-    private static string Fingerprint(LightningPaymentMethodConfig node) => node.IsInternalNode
-        ? ServerNode
-        : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(node.ConnectionString ?? "")));
+    private LightningPaymentMethodConfig? GetNode(StoreData store) =>
+        store.GetPaymentMethodConfig<LightningPaymentMethodConfig>(LightningId, handlers);
 
-    /// <summary>The store's Lightning node as it is remembered once confirmed. Null when there is none.</summary>
-    public string? NodeOf(StoreData store) =>
-        store.GetPaymentMethodConfig<LightningPaymentMethodConfig>(PaymentTypes.LN.GetPaymentMethodId("BTC"), handlers) is { } node
-            ? Fingerprint(node)
-            : null;
-    public const string ServerNode = "server";
+    /// <summary>BTCPay's own rule: it pays from the server's node only for stores of a server admin.</summary>
+    public async Task<bool> HasLightning(StoreData store) =>
+        GetNode(store) is { } node && (!node.IsInternalNode || await stores.InternalNodePayoutAuthorized(store.Id));
 
-    private string? OnchainProblem(StoreData store, BringinSettings settings)
-    {
-        var wallet = GetWallet(store);
-        if (wallet is null)
-            return "This store has no Bitcoin wallet.";
-        if (!wallet.IsHotWallet)
-            return "The Bitcoin wallet of this store has no keys on this server, so payments cannot be sent automatically.";
-        return !settings.WalletVerified || settings.WalletDerivation != wallet.AccountDerivation.ToString()
-            ? "Verify that the Bitcoin wallet is yours before onchain payments are forwarded."
-            : null;
-    }
+    public bool HasHotWallet(StoreData store) => GetWallet(store) is { IsHotWallet: true };
+
+    /// <summary>The store's hot wallet is not the one Bringin knows.</summary>
+    public bool NeedsVerification(StoreData store, BringinSettings settings) => GetWallet(store) is { IsHotWallet: true } wallet &&
+        (!settings.WalletVerified || settings.WalletDerivation != wallet.AccountDerivation.ToString());
 
     private DerivationSchemeSettings? GetWallet(StoreData store) =>
         store.GetPaymentMethodConfig<DerivationSchemeSettings>(PaymentTypes.CHAIN.GetPaymentMethodId("BTC"), handlers);
@@ -119,12 +117,12 @@ public class BtcPayPayouts(
             _ => null
         };
         if (scriptType is null)
-            return (null, "Only Native SegWit and legacy wallets with one key can be verified.");
+            return (null, "Onchain needs a Native SegWit or legacy wallet with one key.");
         var key = wallet.IsHotWallet
             ? await explorers.GetExplorerClient("BTC").GetMetadataAsync<string>(wallet.AccountDerivation, WellknownMetadataKeys.AccountHDKey)
             : null;
         if (string.IsNullOrEmpty(key))
-            return (null, "The keys of this wallet are not on this server. Automatic forwarding needs a hot wallet.");
+            return (null, "Onchain needs a hot wallet.");
         var accountKey = ExtKey.Parse(key, Network.NBitcoinNetwork);
         var xpub = accountKey.Neuter().ToString(Network.NBitcoinNetwork);
         return xpub == wallet.GetFirstAccountKeySettings().AccountKey.ToString()
@@ -144,7 +142,7 @@ public class BtcPayPayouts(
                 var invoice = BOLT11PaymentRequest.Parse(forward.Destination, network);
                 // Bringin's answer is not trusted with the wallet: exactly what was ordered, or nothing.
                 if (invoice.MinimumAmount != new LightMoney(forward.AmountSats, LightMoneyUnit.Satoshi))
-                    throw new WrongDestinationException("The Lightning invoice is for another amount than was ordered.");
+                    throw new WrongDestinationException("The invoice is for another amount.");
                 destination = new BoltInvoiceClaimDestination(forward.Destination, invoice);
             }
             else
@@ -154,7 +152,7 @@ public class BtcPayPayouts(
         }
         catch (Exception e) when (e is not WrongDestinationException)
         {
-            throw new WrongDestinationException("Bringin's invoice or address could not be read.");
+            throw new WrongDestinationException("The invoice or address could not be read.");
         }
         var claim = await payouts.Claim(new ClaimRequest
         {
@@ -229,8 +227,6 @@ public class BtcPayPayouts(
             Processors = [ProcessorOf(method)],
             PayoutMethods = [PayoutMethodOf(method)]
         })).FirstOrDefault();
-
-    public async Task<bool> SendsAutomatically(string storeId, string method) => await FindProcessor(storeId, method) is not null;
 
     /// <summary>
     /// Switches on BTCPay's automated sender for this store. An existing one keeps its settings, except that

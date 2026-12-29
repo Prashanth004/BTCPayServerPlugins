@@ -19,12 +19,10 @@ public class BringinSettings
     public DateTimeOffset? KeyExpiresAt { get; set; }
 
     /// <summary>On since then; payments from before stay in the wallet. Null: off.</summary>
-    public DateTimeOffset? LightningSince { get; set; }
-    public decimal LightningThreshold { get; set; }
-    public DateTimeOffset? OnchainSince { get; set; }
-    public decimal OnchainThreshold { get; set; } = 950m;
-    /// <summary>Percent kept in the wallet for network fees.</summary>
-    public decimal FeeReserve { get; set; } = 1m;
+    public DateTimeOffset? EnabledSince { get; set; }
+    /// <summary>Euros. 0: every payment.</summary>
+    public decimal Threshold { get; set; }
+    public bool UseLightning { get; set; } = true;
 
     /// <summary>The onchain wallet Bringin knows as the merchant's own.</summary>
     public string? WalletId { get; set; }
@@ -32,13 +30,5 @@ public class BringinSettings
     public string? WalletDerivation { get; set; }
     public bool WalletVerified { get; set; }
 
-    /// <summary>
-    /// The Lightning node that was confirmed to belong to the business. Payments are declared to Bringin as coming
-    /// from the merchant's own wallet, which a shared node or a custodial service is not. Another node has to be
-    /// confirmed again; the node of the server only a server admin can confirm.
-    /// </summary>
-    public string? OwnNode { get; set; }
-
-    /// <summary>The problem the merchant was last told about, so they are told once.</summary>
-    public string? NotifiedProblem { get; set; }
+    public BringinSettings Copy() => (BringinSettings)MemberwiseClone();
 }

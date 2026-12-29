@@ -2,169 +2,82 @@
 @{
     ViewData.SetActivePage("Bringin", "Bringin", "Bringin");
     var settings = Model.Settings;
-    var problems = new[] { Model.Report.Problem, Model.Report.LightningProblem, Model.Report.OnchainProblem }.Where(p => p is not null).Distinct();
+    var problem = Model.Report.Problem ?? (settings?.KeyExpiresAt is { } expires && expires < DateTimeOffset.UtcNow.AddDays(14)
+        ? $"Your API key expires on {expires:d MMMM yyyy}."
+        : null);
 }
 
-<div class="sticky-header">
-    <h2 class="mb-0">Bringin</h2>
-    @if (settings is not null)
+<form method="post" asp-action="Save" asp-route-storeId="@Model.StoreId" id="bringin-settings">
+    <div class="sticky-header">
+        <h2 class="mb-0">Bringin Off-ramp</h2>
+        <button type="submit" class="btn btn-primary" permission="@Policies.CanModifyStoreSettings">@(settings is null ? "Connect" : "Save")</button>
+    </div>
+    <partial name="_StatusMessage" />
+    @if (problem is not null)
     {
-        <button type="submit" form="bringin-settings" class="btn btn-primary" permission="@Policies.CanModifyStoreSettings">Save</button>
+        <div class="alert alert-warning" role="alert">@problem</div>
     }
-</div>
-<partial name="_StatusMessage" />
 
-@if (settings is null)
-{
     <div class="row">
         <div class="col-xl-8 col-xxl-constrain">
-            <p>Turn the Bitcoin this store receives into euros on your Bringin business account, automatically.</p>
-            @if (Model.HasOldConnection)
+            @if (settings is null)
             {
-                <div class="alert alert-warning" role="alert">
-                    This store was connected with an older version of the plugin. That connection does not work any more, and
-                    new payments stay in your wallet as Bitcoin until you connect with a new key. Delete the old key in Bringin.
+                <p>@(Model.HasOldConnection ? "Enter a new API key to keep converting your Bitcoin to euros." : "Automatically convert your Bitcoin to euros.")</p>
+            }
+            <div class="form-group">
+                <label asp-for="Form.ApiKey" class="form-label">API key</label>
+                <input asp-for="Form.ApiKey" type="password" autocomplete="off" class="form-control"
+                       placeholder="@(settings is null ? "" : $"Connected to {settings.Business}")" />
+                <span asp-validation-for="Form.ApiKey" class="text-danger"></span>
+                @if (settings is null)
+                {
+                    <div class="form-text">You can get one <a href="@Model.AppAddress" target="_blank" rel="noreferrer noopener">here</a>.</div>
+                }
+            </div>
+            @if (settings is not null)
+            {
+                <div class="form-group d-flex align-items-center">
+                    <input asp-for="Form.Enabled" type="checkbox" class="btcpay-toggle me-3" />
+                    <label asp-for="Form.Enabled" class="form-label mb-0 me-1">Enabled</label>
+                    <span data-bs-toggle="tooltip" title="Also turns on automatic payouts for this store."><vc:icon symbol="info" /></span>
+                </div>
+                <div class="form-group">
+                    <label asp-for="Form.Threshold" class="form-label">Threshold</label>
+                    <div class="input-group" style="max-width:14rem">
+                        <input asp-for="Form.Threshold" type="number" min="0" step="any" class="form-control" />
+                        <span class="input-group-text">EUR</span>
+                    </div>
+                    <span asp-validation-for="Form.Threshold" class="text-danger"></span>
+                    <div class="form-text">@(Model.HasLightning && Model.Form.UseLightning ? "Converts once this is reached. 0 converts every payment." : "Converts once this is reached, from €950.")</div>
+                </div>
+                <button class="d-inline-flex align-items-center btn btn-link fw-semibold p-0 mb-3" type="button" data-bs-toggle="collapse" data-bs-target="#more-options" aria-expanded="false" aria-controls="more-options">
+                    <vc:icon symbol="caret-down" />
+                    <span class="ms-1">More options</span>
+                </button>
+                <div id="more-options" class="collapse">
+                    @if (Model.HasLightning)
+                    {
+                        <div class="form-group d-flex align-items-center">
+                            <input asp-for="Form.UseLightning" type="checkbox" class="btcpay-toggle me-3" />
+                            <label asp-for="Form.UseLightning" class="form-label mb-0 me-1">Use Lightning</label>
+                            <span data-bs-toggle="tooltip" title="Up to €950 goes over Lightning, larger amounts onchain. If off, everything goes onchain from €950."><vc:icon symbol="info" /></span>
+                        </div>
+                    }
+                    else
+                    {
+                        <input asp-for="Form.UseLightning" type="hidden" />
+                    }
+                    <button type="submit" form="bringin-disconnect" class="btn btn-link text-danger p-0 mb-3" permission="@Policies.CanModifyStoreSettings">Disconnect</button>
                 </div>
             }
-            <ol>
-                <li>In <a href="@Model.AppAddress" target="_blank" rel="noreferrer noopener">Bringin</a>, open your business account and create an API key for this store.</li>
-                <li>Paste it here. It works only from this server.</li>
-            </ol>
-            <form method="post" asp-action="Connect" asp-route-storeId="@Model.StoreId" permission="@Policies.CanModifyStoreSettings">
-                <div class="form-group">
-                    <label for="apiKey" class="form-label">API key</label>
-                    <input id="apiKey" name="apiKey" type="password" autocomplete="off" class="form-control" required placeholder="brg_live_..." />
-                </div>
-                <button type="submit" class="btn btn-primary">Connect</button>
-            </form>
         </div>
     </div>
-    return;
-}
+</form>
 
-@foreach (var problem in problems)
+@if (settings is not null)
 {
-    <div class="alert alert-warning" role="alert">@problem</div>
+    <form method="post" asp-action="Disconnect" asp-route-storeId="@Model.StoreId" id="bringin-disconnect"></form>
+    <partial name="Bringin/Pending" model="(Model.StoreId, Model.Report.WaitingSats)" />
+    <h3 class="mt-5 mb-3">Transactions</h3>
+    <partial name="Bringin/Forwards" model="Model.Forwards" />
 }
-@if (settings.KeyExpiresAt is { } expires && expires < DateTimeOffset.UtcNow.AddDays(14))
-{
-    <div class="alert alert-warning" role="alert">Your API key expires on @expires.ToString("d MMMM yyyy"). Create a new one in Bringin and enter it below.</div>
-}
-
-<div class="row">
-    <div class="col-xl-8 col-xxl-constrain">
-        <p>Connected to <strong>@settings.Business</strong> with the key "@settings.KeyName".</p>
-
-        <form id="bringin-settings" method="post" asp-action="Save" asp-route-storeId="@Model.StoreId">
-            <h3 class="mt-4 mb-3">Lightning</h3>
-            <div class="form-group d-flex align-items-center">
-                <input asp-for="Form.Lightning" type="checkbox" class="btcpay-toggle me-3" />
-                <label asp-for="Form.Lightning" class="form-label mb-0">Turn Lightning payments into euros</label>
-            </div>
-            <div class="form-group">
-                <label asp-for="Form.LightningThreshold" class="form-label">Send once this much has come in (euros)</label>
-                <input asp-for="Form.LightningThreshold" type="number" min="0" max="950" step="any" class="form-control w-auto" />
-                <span asp-validation-for="Form.LightningThreshold" class="text-danger"></span>
-                <div class="form-text">0 sends every payment at once. One transfer is at most 950 euros. A single payment above that stays in your wallet.</div>
-            </div>
-            @if (Model.Node is not null)
-            {
-                <div class="form-group">
-                    <div class="form-check">
-                        <input asp-for="Form.NodeIsOurs" type="checkbox" class="form-check-input" disabled="@(!Model.CanConfirmNode)" />
-                        <label asp-for="Form.NodeIsOurs" class="form-check-label">The Lightning node of this store belongs to @settings.Business</label>
-                    </div>
-                    <div class="form-text">
-                        Each payment is declared as coming from your own wallet. A node that several businesses share, or a
-                        service that holds the Bitcoin for you, cannot be used.
-                        @if (!Model.CanConfirmNode)
-                        {
-                            <text>This store uses the node of the server, so only a server admin can confirm this.</text>
-                        }
-                    </div>
-                </div>
-            }
-
-            <h3 class="mt-4 mb-3">Bitcoin onchain</h3>
-            <div class="form-group d-flex align-items-center">
-                <input asp-for="Form.Onchain" type="checkbox" class="btcpay-toggle me-3" />
-                <label asp-for="Form.Onchain" class="form-label mb-0">Turn onchain payments into euros</label>
-            </div>
-            <div class="form-group">
-                <label asp-for="Form.OnchainThreshold" class="form-label">Send once this much has come in (euros)</label>
-                <input asp-for="Form.OnchainThreshold" type="number" min="950" step="any" class="form-control w-auto" />
-                <span asp-validation-for="Form.OnchainThreshold" class="text-danger"></span>
-                <div class="form-text">
-                    At least 950 euros after the network fee reserve. Needs a hot wallet.
-                    @(settings.WalletVerified
-                        ? "This wallet is verified as yours."
-                        : "When you save, this server shares the wallet's public key with Bringin and signs one message to prove the wallet is yours. No payment is made.")
-                </div>
-            </div>
-
-            <h3 class="mt-4 mb-3">Fees</h3>
-            <div class="form-group">
-                <label asp-for="Form.FeeReserve" class="form-label">Keep for network fees (percent)</label>
-                <input asp-for="Form.FeeReserve" type="number" min="0" max="10" step="any" class="form-control w-auto" />
-                <span asp-validation-for="Form.FeeReserve" class="text-danger"></span>
-                <div class="form-text">BTCPay Server lets a Lightning payment cost up to 3 percent. What goes above this reserve is paid from the rest of your wallet.</div>
-            </div>
-            <p class="form-text">
-                Saving switches on BTCPay Server's automatic payout sending for this store. It also sends other payouts of this store that you have approved.
-            </p>
-        </form>
-    </div>
-</div>
-
-<h3 class="mt-5 mb-3">Waiting in your wallet</h3>
-<table class="table w-auto">
-    <tbody>
-    @foreach (var (name, method, sats) in new[] { ("Lightning", Method.Lightning, Model.LightningWaiting), ("Onchain", Method.Onchain, Model.OnchainWaiting) })
-    {
-        <tr>
-            <td>@name</td>
-            <td>@BringinViewModel.Btc(sats)</td>
-            <td>
-                @if (sats > 0)
-                {
-                    <form method="post" asp-action="Keep" asp-route-storeId="@Model.StoreId" permission="@Policies.CanModifyStoreSettings">
-                        <input type="hidden" name="method" value="@method" />
-                        <button type="submit" class="btn btn-link p-0">Keep as Bitcoin</button>
-                    </form>
-                }
-            </td>
-        </tr>
-    }
-    </tbody>
-</table>
-@if (Model.LightningWaiting + Model.OnchainWaiting > 0)
-{
-    <form method="post" asp-action="ForwardNow" asp-route-storeId="@Model.StoreId" permission="@Policies.CanModifyStoreSettings">
-        <button type="submit" class="btn btn-secondary">Send to Bringin now</button>
-    </form>
-}
-
-<h3 class="mt-5 mb-3">Transfers to Bringin</h3>
-<partial name="Bringin/Forwards" model="Model.Forwards" />
-
-<div class="row mt-5" permission="@Policies.CanModifyStoreSettings">
-    <div class="col-xl-8 col-xxl-constrain">
-        <h3 class="mb-3">API key</h3>
-        <form method="post" asp-action="Connect" asp-route-storeId="@Model.StoreId">
-            <div class="form-group">
-                <label for="apiKey" class="form-label">New API key</label>
-                <input id="apiKey" name="apiKey" type="password" autocomplete="off" class="form-control" required />
-                <div class="form-text">Replaces the current key. Your settings and what is waiting stay as they are, unless the key belongs to another business.</div>
-            </div>
-            <button type="submit" class="btn btn-secondary">Replace key</button>
-        </form>
-        <form method="post" asp-action="Disconnect" asp-route-storeId="@Model.StoreId" class="mt-4">
-            <p class="form-text">
-                Disconnecting cancels transfers that have not been sent. What is waiting now stays in your wallet as Bitcoin
-                and is not sent later, even when you connect again. Automatic payout sending stays on; you can switch it off
-                in the payout processors of the store.
-            </p>
-            <button type="submit" class="btn btn-outline-danger">Disconnect</button>
-        </form>
-    </div>
-</div>

@@ -56,7 +56,7 @@ public class ForwardStore(Func<Task<DbConnection>> open) : IForwardStore
                 kept BOOLEAN NOT NULL DEFAULT FALSE,
                 PRIMARY KEY (store_id, payment_id)
             );
-            CREATE INDEX IF NOT EXISTS credits_waiting ON {Schema}.credits (store_id, method)
+            CREATE INDEX IF NOT EXISTS credits_waiting ON {Schema}.credits (store_id)
                 WHERE forward_id IS NULL AND NOT kept;
             CREATE INDEX IF NOT EXISTS credits_forward ON {Schema}.credits (forward_id);
             """);
@@ -84,25 +84,25 @@ public class ForwardStore(Func<Task<DbConnection>> open) : IForwardStore
         return added > 0;
     }
 
-    public async Task<IReadOnlyList<Credit>> GetWaiting(string storeId, string method)
+    public async Task<IReadOnlyList<Credit>> GetWaiting(string storeId)
     {
         await using var db = await open();
         var rows = await db.QueryAsync<(string PaymentId, string InvoiceId, string Method, long AmountSats, DateTime ReceivedAt)>($"""
             SELECT payment_id, invoice_id, method, amount_sats, received_at FROM {Schema}.credits
-            WHERE store_id = @storeId AND method = @method AND forward_id IS NULL AND NOT kept
-            """, new { storeId, method });
+            WHERE store_id = @storeId AND forward_id IS NULL AND NOT kept
+            """, new { storeId });
         return rows.Select(r => new Credit(r.PaymentId, r.InvoiceId, r.Method, r.AmountSats,
             new DateTimeOffset(DateTime.SpecifyKind(r.ReceivedAt, DateTimeKind.Utc)))).ToList();
     }
 
     /// <summary>The merchant keeps what is waiting as Bitcoin.</summary>
-    public async Task KeepWaiting(string storeId, string method)
+    public async Task KeepWaiting(string storeId)
     {
         await using var db = await open();
         await db.ExecuteAsync($"""
             UPDATE {Schema}.credits SET kept = TRUE
-            WHERE store_id = @storeId AND method = @method AND forward_id IS NULL
-            """, new { storeId, method });
+            WHERE store_id = @storeId AND forward_id IS NULL
+            """, new { storeId });
     }
 
     /// <summary>Reserves these payments for one new forward. Null when one of them was taken meanwhile.</summary>
@@ -116,9 +116,9 @@ public class ForwardStore(Func<Task<DbConnection>> open) : IForwardStore
             """, new { id = Guid.NewGuid().ToString("N"), storeId, method, amountSats }, transaction);
         var taken = await db.ExecuteAsync($"""
             UPDATE {Schema}.credits SET forward_id = @id
-            WHERE store_id = @storeId AND method = @method AND payment_id = ANY(@payments)
+            WHERE store_id = @storeId AND payment_id = ANY(@payments)
               AND forward_id IS NULL AND NOT kept
-            """, new { id = forward.Id, storeId, method, payments = credits.Select(c => c.PaymentId).ToArray() }, transaction);
+            """, new { id = forward.Id, storeId, payments = credits.Select(c => c.PaymentId).ToArray() }, transaction);
         if (taken != credits.Count)
         {
             await transaction.RollbackAsync();

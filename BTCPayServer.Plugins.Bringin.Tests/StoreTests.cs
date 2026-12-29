@@ -27,7 +27,7 @@ public class StoreTests
 
     private async Task<Forward> Plan(params string[] ids)
     {
-        var waiting = (await _store.GetWaiting(_shop, Method.Lightning)).Where(c => ids.Contains(c.PaymentId)).ToList();
+        var waiting = (await _store.GetWaiting(_shop)).Where(c => ids.Contains(c.PaymentId)).ToList();
         return (await _store.Plan(_shop, Method.Lightning, waiting, 49_000))!;
     }
 
@@ -44,11 +44,10 @@ public class StoreTests
         await _store.CreateTables();
         Assert.True(await _store.AddCredits(_shop, [Payment("a"), Payment("b")]));
         Assert.True(!await _store.AddCredits(_shop, [Payment("a", 99_999)]));
-        var waiting = await _store.GetWaiting(_shop, Method.Lightning);
+        var waiting = await _store.GetWaiting(_shop);
         Assert.Equal(2, waiting.Count);
         Assert.Equal(Payment("a"), waiting.Single(c => c.PaymentId == "a"));
-        Assert.Empty(await _store.GetWaiting(_shop, Method.Onchain));
-        Assert.Empty(await _store.GetWaiting("another shop", Method.Lightning));
+        Assert.Empty(await _store.GetWaiting("another shop"));
     }
 
     [Fact]
@@ -56,12 +55,12 @@ public class StoreTests
     {
         await _store.CreateTables();
         await _store.AddCredits(_shop, Enumerable.Range(0, 20).Select(i => Payment("p" + i)));
-        var waiting = await _store.GetWaiting(_shop, Method.Lightning);
+        var waiting = await _store.GetWaiting(_shop);
         // Ten at once for the same payments, as two servers on one database might do.
         var plans = await Task.WhenAll(Enumerable.Range(0, 10).Select(_ => Task.Run(() => _store.Plan(_shop, Method.Lightning, waiting, 900_000))));
         Assert.Single(plans.Where(p => p is not null));
         Assert.Single(await _store.GetRecent(_shop));
-        Assert.Empty(await _store.GetWaiting(_shop, Method.Lightning));
+        Assert.Empty(await _store.GetWaiting(_shop));
     }
 
     [Fact]
@@ -97,7 +96,7 @@ public class StoreTests
         var forward = await Plan("a", "b");
         Assert.True(await _store.Release(forward, ForwardState.Planned, "no route"));
         Assert.True(!await _store.Release(forward, ForwardState.Planned, "again"));
-        Assert.Equal(2, (await _store.GetWaiting(_shop, Method.Lightning)).Count);
+        Assert.Equal(2, (await _store.GetWaiting(_shop)).Count);
         var (count, last) = await _store.GetFailures(_shop, Method.Lightning);
         Assert.Equal(1, count);
         Assert.InRange(last!.Value.ToUniversalTime(), DateTime.UtcNow.AddMinutes(-5), DateTime.UtcNow.AddMinutes(5));
@@ -116,14 +115,13 @@ public class StoreTests
         await _store.CreateTables();
         await _store.AddCredits(_shop, [Payment("a"), Payment("b"), Payment("c", method: Method.Onchain)]);
         var forward = await Plan("a");
-        await _store.KeepWaiting(_shop, Method.Lightning);
-        Assert.Empty(await _store.GetWaiting(_shop, Method.Lightning));
-        Assert.Single(await _store.GetWaiting(_shop, Method.Onchain));
+        await _store.KeepWaiting(_shop);
+        Assert.Empty(await _store.GetWaiting(_shop));
         await _store.Release(forward, ForwardState.Planned, "no route");
-        Assert.Equal("a", Assert.Single(await _store.GetWaiting(_shop, Method.Lightning)).PaymentId);
+        Assert.Equal("a", Assert.Single(await _store.GetWaiting(_shop)).PaymentId);
         // Found again by the hourly look at old invoices.
         await _store.AddCredits(_shop, [Payment("b")]);
-        Assert.Single(await _store.GetWaiting(_shop, Method.Lightning));
+        Assert.Single(await _store.GetWaiting(_shop));
     }
 
     [Fact]

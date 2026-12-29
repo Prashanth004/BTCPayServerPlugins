@@ -1,0 +1,16 @@
+@model (string StoreId, long Sats)
+<div class="mt-4">
+    <h6 class="text-muted">Pending</h6>
+    <div class="d-flex align-items-baseline flex-wrap gap-2">
+        <span class="h3 mb-0" data-sensitive>@BringinViewModel.Btc(Model.Sats)</span>
+        @if (Model.Sats > 0)
+        {
+            <form method="post" asp-controller="Bringin" asp-action="Convert" asp-route-storeId="@Model.StoreId" permission="@Policies.CanModifyStoreSettings">
+                <button type="submit" class="btn btn-link p-0">Convert now</button>
+            </form>
+            <form method="post" asp-controller="Bringin" asp-action="Reset" asp-route-storeId="@Model.StoreId" permission="@Policies.CanModifyStoreSettings">
+                <button type="submit" class="btn btn-link p-0">Reset balance</button>
+            </form>
+        }
+    </div>
+</div>

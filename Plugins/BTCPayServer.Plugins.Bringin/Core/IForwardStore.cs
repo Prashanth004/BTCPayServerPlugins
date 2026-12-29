@@ -11,7 +11,7 @@ namespace BTCPayServer.Plugins.Bringin.Core;
 /// </summary>
 public interface IForwardStore
 {
-    Task<IReadOnlyList<Credit>> GetWaiting(string storeId, string method);
+    Task<IReadOnlyList<Credit>> GetWaiting(string storeId);
     Task<Forward?> Plan(string storeId, string method, IReadOnlyCollection<Credit> credits, long amountSats);
     Task<bool> Move(Forward forward, string from);
     Task<bool> Release(Forward forward, string from, string reason);

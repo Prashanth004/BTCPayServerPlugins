@@ -24,7 +24,6 @@ public class BringinPlugin : BaseBTCPayServerPlugin
         services.AddSingleton<BtcPayPayouts>();
         services.AddSingleton<BringinService>();
         services.AddSingleton<IHostedService>(s => s.GetRequiredService<BringinService>());
-        services.AddSingleton<INotificationHandler, BringinNotification.Handler>();
         services.AddUIExtension("dashboard", "Bringin/Dashboard");
         services.AddUIExtension("store-integrations-nav", "Bringin/Nav");
     }

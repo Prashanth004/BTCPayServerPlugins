@@ -9,7 +9,7 @@ public static class Method
     public const string Onchain = "onchain";
 }
 
-/// <summary>One payment of a customer that is to become euros. Never split.</summary>
+/// <summary>One payment of a customer that is to become euros. Never split. The method is the wallet it came into.</summary>
 public record Credit(string PaymentId, string InvoiceId, string Method, long AmountSats, DateTimeOffset ReceivedAt);
 
 public static class ForwardState
