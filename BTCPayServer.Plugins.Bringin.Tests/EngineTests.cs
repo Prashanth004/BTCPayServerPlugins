@@ -352,15 +352,63 @@ public class EngineTests
     public async Task What_came_into_a_wallet_that_cannot_send_is_not_paid_by_the_other_one()
     {
         _store.Add("cold", 100_000, Method.Onchain);
-        Assert.Equal(StoreReport.Fine, await Run());
+        var report = await Run();
+        Assert.Equal(100_000, report.WaitingSats);
+        Assert.Contains("hot wallet", report.Problem);
         Assert.Empty(_store.Forwards);
         _store.Add("a", 50_000);
-        await Run();
+        report = await Run();
         Assert.Equal(49_500, Only.AmountSats);
+        Assert.Equal(100_000, report.WaitingSats);
     }
 
     [Fact]
-    public async Task Switched_off_a_planned_forward_is_dropped_but_a_payout_is_followed()
+    public async Task A_node_that_other_stores_use_pays_only_for_what_this_store_received_in_it()
+    {
+        _payouts.IsShared = true;
+        _payouts.Wallets[Method.Onchain] = 100_000_000;
+        _store.Add("chain", 500_000, Method.Onchain);
+        await Run();
+        Assert.Empty(_store.Forwards);
+        _store.Add("light", 50_000);
+        await Run();
+        Assert.Equal((Method.Lightning, 49_500), (Only.Method, Only.AmountSats));
+    }
+
+    [Fact]
+    public async Task A_node_that_does_not_answer_does_not_hold_up_the_other_wallet()
+    {
+        _payouts.Wallets[Method.Onchain] = 100_000_000;
+        _payouts.Silent = Method.Lightning;
+        _store.Add("chain", 2_000_000, Method.Onchain);
+        Assert.Contains("doesn't answer", (await Run()).Problem);
+        Assert.Equal(Method.Onchain, Only.Method);
+    }
+
+    [Fact]
+    public async Task Once_the_threshold_is_reached_all_of_it_goes()
+    {
+        _rules = new ForwardPlanner.Rules(1_500m);
+        for (var i = 0; i < 4; i++)
+            _store.Add("p" + i, 400_000);
+        await Run();
+        Assert.Equal(1_584_000, _store.Forwards.Sum(f => f.AmountSats));
+    }
+
+    [Fact]
+    public async Task Switched_off_a_payout_that_still_waits_is_cancelled()
+    {
+        _store.Add("a", 50_000);
+        await Run();
+        _rules = null;
+        await Run();
+        Assert.Equal(ForwardState.Released, Only.State);
+        Assert.Equal(PayoutProgress.Cancelled, _payouts.All[0].Progress);
+        NothingTwice();
+    }
+
+    [Fact]
+    public async Task Switched_off_a_planned_forward_is_dropped()
     {
         _store.Add("a", 50_000);
         _store.CrashAfter = 1;

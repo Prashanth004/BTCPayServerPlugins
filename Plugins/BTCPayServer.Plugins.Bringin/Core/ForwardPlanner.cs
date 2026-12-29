@@ -23,7 +23,8 @@ public static class ForwardPlanner
 
     /// <param name="SpendableSats">What the wallet holds and no other transfer needs.</param>
     /// <param name="IsBusy">It has as many open transfers as it can take.</param>
-    public record Wallet(string Method, long SpendableSats, bool IsBusy = false);
+    /// <param name="IsShared">Other stores use it too: it pays only for what this store received in it.</param>
+    public record Wallet(string Method, long SpendableSats, bool IsBusy = false, bool IsShared = false);
 
     public record Plan(string Method, IReadOnlyList<Credit> Credits, long AmountSats);
 
@@ -56,7 +57,7 @@ public static class ForwardPlanner
             // Oldest first, whole payments only, as many as fit.
             var chosen = new List<Credit>();
             long sum = 0;
-            foreach (var credit in fitting)
+            foreach (var credit in fitting.Where(c => !wallet.IsShared || c.Method == wallet.Method))
             {
                 if (ToSend(sum + credit.AmountSats) > Most(wallet))
                     continue;

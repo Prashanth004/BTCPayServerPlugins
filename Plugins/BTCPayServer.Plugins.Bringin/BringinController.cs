@@ -83,8 +83,9 @@ public class BringinController(BringinService bringin, BtcPayPayouts payouts) : 
             await payouts.SetUpSending(storeId, Method.Lightning);
         if (!payouts.HasHotWallet(Store))
             return Back(storeId, null, "Saved.");
-        await payouts.SetUpSending(storeId, Method.Onchain);
         var problem = payouts.NeedsVerification(Store, bringin.Get(storeId)!) ? await bringin.VerifyWallet(storeId) : null;
+        if (problem is null)
+            await payouts.SetUpSending(storeId, Method.Onchain);
         return Back(storeId, problem, "Saved.");
     }
 

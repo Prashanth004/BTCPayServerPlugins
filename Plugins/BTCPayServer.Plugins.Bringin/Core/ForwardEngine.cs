@@ -13,7 +13,7 @@ namespace BTCPayServer.Plugins.Bringin.Core;
 public interface IPayouts
 {
     /// <summary>What the wallet for this method can send now in sats, or null when it cannot send by itself.</summary>
-    Task<long?> Spendable(string storeId, string method, CancellationToken ct);
+    Task<Funds?> Spendable(string storeId, string method, CancellationToken ct);
     /// <summary>
     /// Creates an approved payout of exactly this amount. Throws <see cref="WrongDestinationException"/> when
     /// the invoice or address is not what was asked for. Null: BTCPay does not take it now.
@@ -25,6 +25,8 @@ public interface IPayouts
     Task<bool> TryCancel(Forward forward, CancellationToken ct);
 }
 
+/// <param name="IsShared">Other stores use this wallet too.</param>
+public record Funds(long Sats, bool IsShared = false);
 public enum PayoutProgress { Waiting, InProgress, Paid, Cancelled }
 public record Payout(string Id, PayoutProgress Progress, string? Txid);
 public class WrongDestinationException(string message) : Exception(message);
@@ -178,7 +180,7 @@ public class ForwardEngine(IForwardStore store, IPayouts payouts, Func<DateTimeO
         if (forward.State == ForwardState.Created)
             await CreatePayout(round, forward, isOn, ct);
         if (forward.State == ForwardState.Sending)
-            await FollowPayout(round, forward, ct);
+            await FollowPayout(round, forward, isOn, ct);
         else if (forward.State == ForwardState.Sent && IsDue(forward))
             await FollowDeposit(round, forward, ct);
     }
@@ -271,7 +273,7 @@ public class ForwardEngine(IForwardStore store, IPayouts payouts, Func<DateTimeO
         await Move(forward, ForwardState.Sending);
     }
 
-    private async Task FollowPayout(Round round, Forward forward, CancellationToken ct)
+    private async Task FollowPayout(Round round, Forward forward, bool isOn, CancellationToken ct)
     {
         var payout = await payouts.Find(forward, ct);
         // Gone from BTCPay: nobody knows whether it paid, so it is neither sent again nor called paid.
@@ -306,6 +308,9 @@ public class ForwardEngine(IForwardStore store, IPayouts payouts, Func<DateTimeO
             // A transaction to this address that BTCPay did not make: the merchant paid it from another wallet.
             case PayoutProgress.Waiting when forward.Txid is not null && await payouts.TryCancel(forward, ct):
                 await ReleaseUnlessArrived(round, forward, "", ct);
+                break;
+            case PayoutProgress.Waiting when !isOn && await payouts.TryCancel(forward, ct):
+                await ReleaseUnlessArrived(round, forward, "Switched off.", ct);
                 break;
             case PayoutProgress.Waiting when (HasExpired(forward, TimeSpan.Zero) || (!isLightning && Age(forward) > GiveUpOnchain)) &&
                                              await payouts.TryCancel(forward, ct):
@@ -440,30 +445,44 @@ public class ForwardEngine(IForwardStore store, IPayouts payouts, Func<DateTimeO
     private async Task<string?> PlanNew(Round round, ForwardPlanner.Rules rules, CancellationToken ct)
     {
         var config = round.Config;
-        var spendable = new Dictionary<string, long>();
-        // A wallet that cannot send does not count, or the other one would pay for it.
+        var spendable = new Dictionary<string, Funds>();
         async Task<List<Credit>> Credits()
         {
-            var credits = (await Received(config, rules)).Where(c => spendable.ContainsKey(c.Method)).ToList();
-            round.Waiting = credits.Sum(c => c.AmountSats);
-            return credits;
+            var received = await Received(config, rules);
+            round.Waiting = received.Sum(c => c.AmountSats);
+            return received;
         }
-        round.Waiting = (await Received(config, rules)).Sum(c => c.AmountSats);
-        if (round.Waiting == 0)
-            return null;
-        foreach (var method in new[] { Method.Lightning, Method.Onchain })
-            if (config.Sends(method) && await payouts.Spendable(config.StoreId, method, ct) is { } sats)
-                spendable[method] = sats;
-        if (spendable.Count == 0)
-            return NoWallet;
         var credits = await Credits();
         if (credits.Count == 0)
             return null;
+        string? note = null;
+        foreach (var method in new[] { Method.Lightning, Method.Onchain }.Where(config.Sends))
+            try
+            {
+                if (await payouts.Spendable(config.StoreId, method, ct) is { } funds)
+                    spendable[method] = funds;
+            }
+            catch (Exception e) when (!ct.IsCancellationRequested)
+            {
+                // The other wallet goes on.
+                log?.Invoke(e);
+                note = method == Method.Lightning ? "Your Lightning node doesn't answer. Check your node." : "Your Bitcoin wallet doesn't answer.";
+            }
+        if (spendable.Count == 0)
+            return note ?? NoWallet;
+        // What a wallet holds that cannot send: the other one would pay for it. It stays, and the merchant sees it.
+        List<Credit> Sendable(List<Credit> all) => all.Where(c => spendable.ContainsKey(c.Method)).ToList();
+        if (Sendable(credits).Count < credits.Count)
+            note ??= credits.Any(c => c.Method == Method.Onchain && !spendable.ContainsKey(c.Method))
+                ? "Onchain payments stay in your wallet. Converting them needs a hot wallet."
+                : "Lightning payments stay in your wallet while Lightning is off.";
+        credits = Sendable(credits);
+        if (credits.Count == 0)
+            return note;
         var options = await GetOptions(round, ct);
         if (!options.AutoSwapActive)
             return AutoSwapOff;
 
-        string? note = null;
         for (var i = 0; i < MaxOpenLightning; i++)
         {
             var open = (await store.GetOpen(config.StoreId)).Where(f => f.State != ForwardState.Sent).ToList();
@@ -472,10 +491,10 @@ public class ForwardEngine(IForwardStore store, IPayouts payouts, Func<DateTimeO
                 // One that hangs on the node for long does not take a place for ever. Onchain every deposit goes to
                 // the same address, which BTCPay pays one at a time.
                 var places = open.Count(f => f.Method == w.Key && !(w.Key == Method.Lightning && HasExpired(f, -LateLightning)));
-                return new ForwardPlanner.Wallet(w.Key, Math.Max(0, w.Value - open.Where(f => f.Method == w.Key).Sum(f => f.AmountSats)),
-                    places >= (w.Key == Method.Lightning ? MaxOpenLightning : 1));
+                return new ForwardPlanner.Wallet(w.Key, Math.Max(0, w.Value.Sats - open.Where(f => f.Method == w.Key).Sum(f => f.AmountSats)),
+                    places >= (w.Key == Method.Lightning ? MaxOpenLightning : 1), w.Value.IsShared);
             }).ToList();
-            var outcome = ForwardPlanner.For(credits, rules, options, wallets);
+            var outcome = ForwardPlanner.For(credits, i == 0 ? rules : rules with { ThresholdEuros = 0 }, options, wallets);
             if (outcome.TooLarge > 0)
                 note = "A payment above €950 stays in your Lightning wallet.";
             if (outcome.Next is not { } plan)
@@ -492,7 +511,7 @@ public class ForwardEngine(IForwardStore store, IPayouts payouts, Func<DateTimeO
             if (forward is null)
                 break;
             await Advance(round, forward, ct);
-            credits = await Credits();
+            credits = Sendable(await Credits());
             if (forward.State == ForwardState.Released)
                 break;
         }

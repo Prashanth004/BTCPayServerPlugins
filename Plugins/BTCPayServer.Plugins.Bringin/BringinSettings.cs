@@ -29,4 +29,6 @@ public class BringinSettings
     /// <summary>Its derivation scheme: another wallet has to be verified again.</summary>
     public string? WalletDerivation { get; set; }
     public bool WalletVerified { get; set; }
+
+    public BringinSettings Copy() => (BringinSettings)MemberwiseClone();
 }

@@ -114,8 +114,14 @@ public class FakePayouts : IPayouts
     /// <summary>BTCPay throws for payouts of this method, e.g. because its indexer is down.</summary>
     public string? Broken;
 
-    public Task<long?> Spendable(string storeId, string method, CancellationToken ct) =>
-        Task.FromResult(Wallets.TryGetValue(method, out var sats) ? sats : (long?)null);
+    /// <summary>The Lightning node also serves other stores.</summary>
+    public bool IsShared;
+    /// <summary>This wallet does not answer.</summary>
+    public string? Silent;
+
+    public Task<Funds?> Spendable(string storeId, string method, CancellationToken ct) => method == Silent
+        ? throw new TaskCanceledException("No answer")
+        : Task.FromResult(Wallets.TryGetValue(method, out var sats) ? new Funds(sats, IsShared && method == Method.Lightning) : null);
 
     public Task<string?> Create(Forward forward, CancellationToken ct)
     {

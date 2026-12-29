@@ -312,7 +312,8 @@ public class BringinService : EventHostedServiceBase
     {
         using (await _locks.LockAsync(storeId, CancellationToken))
         {
-            var settings = Get(storeId) ?? (create ? new BringinSettings() : null);
+            // A copy, so that a save that fails changes nothing.
+            var settings = Get(storeId)?.Copy() ?? (create ? new BringinSettings() : null);
             if (settings is null)
                 return;
             change(settings);
