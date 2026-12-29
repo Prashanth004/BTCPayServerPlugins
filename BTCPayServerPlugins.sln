@@ -89,6 +89,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "BTCPayServer.Plugins.SecSwi
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "BTCPayServer.Plugins.SecSwitch.Tests", "BTCPayServer.Plugins.SecSwitch.Tests\BTCPayServer.Plugins.SecSwitch.Tests.csproj", "{DC87665F-7D57-4312-91ED-3AD55D244560}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "BTCPayServer.Plugins.Bringin.Tests", "BTCPayServer.Plugins.Bringin.Tests\BTCPayServer.Plugins.Bringin.Tests.csproj", "{502B8B95-9BF6-4DE6-92FC-5D1CA5E33C75}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -1041,6 +1043,30 @@ Global
 		{DC87665F-7D57-4312-91ED-3AD55D244560}.Altcoins-Release|x64.Build.0 = Debug|Any CPU
 		{DC87665F-7D57-4312-91ED-3AD55D244560}.Altcoins-Release|x86.ActiveCfg = Debug|Any CPU
 		{DC87665F-7D57-4312-91ED-3AD55D244560}.Altcoins-Release|x86.Build.0 = Debug|Any CPU
+		{502B8B95-9BF6-4DE6-92FC-5D1CA5E33C75}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{502B8B95-9BF6-4DE6-92FC-5D1CA5E33C75}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{502B8B95-9BF6-4DE6-92FC-5D1CA5E33C75}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{502B8B95-9BF6-4DE6-92FC-5D1CA5E33C75}.Debug|x64.Build.0 = Debug|Any CPU
+		{502B8B95-9BF6-4DE6-92FC-5D1CA5E33C75}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{502B8B95-9BF6-4DE6-92FC-5D1CA5E33C75}.Debug|x86.Build.0 = Debug|Any CPU
+		{502B8B95-9BF6-4DE6-92FC-5D1CA5E33C75}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{502B8B95-9BF6-4DE6-92FC-5D1CA5E33C75}.Release|Any CPU.Build.0 = Release|Any CPU
+		{502B8B95-9BF6-4DE6-92FC-5D1CA5E33C75}.Release|x64.ActiveCfg = Release|Any CPU
+		{502B8B95-9BF6-4DE6-92FC-5D1CA5E33C75}.Release|x64.Build.0 = Release|Any CPU
+		{502B8B95-9BF6-4DE6-92FC-5D1CA5E33C75}.Release|x86.ActiveCfg = Release|Any CPU
+		{502B8B95-9BF6-4DE6-92FC-5D1CA5E33C75}.Release|x86.Build.0 = Release|Any CPU
+		{502B8B95-9BF6-4DE6-92FC-5D1CA5E33C75}.Altcoins-Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{502B8B95-9BF6-4DE6-92FC-5D1CA5E33C75}.Altcoins-Debug|Any CPU.Build.0 = Debug|Any CPU
+		{502B8B95-9BF6-4DE6-92FC-5D1CA5E33C75}.Altcoins-Debug|x64.ActiveCfg = Debug|Any CPU
+		{502B8B95-9BF6-4DE6-92FC-5D1CA5E33C75}.Altcoins-Debug|x64.Build.0 = Debug|Any CPU
+		{502B8B95-9BF6-4DE6-92FC-5D1CA5E33C75}.Altcoins-Debug|x86.ActiveCfg = Debug|Any CPU
+		{502B8B95-9BF6-4DE6-92FC-5D1CA5E33C75}.Altcoins-Debug|x86.Build.0 = Debug|Any CPU
+		{502B8B95-9BF6-4DE6-92FC-5D1CA5E33C75}.Altcoins-Release|Any CPU.ActiveCfg = Debug|Any CPU
+		{502B8B95-9BF6-4DE6-92FC-5D1CA5E33C75}.Altcoins-Release|Any CPU.Build.0 = Debug|Any CPU
+		{502B8B95-9BF6-4DE6-92FC-5D1CA5E33C75}.Altcoins-Release|x64.ActiveCfg = Debug|Any CPU
+		{502B8B95-9BF6-4DE6-92FC-5D1CA5E33C75}.Altcoins-Release|x64.Build.0 = Debug|Any CPU
+		{502B8B95-9BF6-4DE6-92FC-5D1CA5E33C75}.Altcoins-Release|x86.ActiveCfg = Debug|Any CPU
+		{502B8B95-9BF6-4DE6-92FC-5D1CA5E33C75}.Altcoins-Release|x86.Build.0 = Debug|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
