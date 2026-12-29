@@ -236,6 +236,9 @@ def use(p, server):
     payouts = api("GET", f"stores/{store}/payouts?includeCancelled=true")
     check(len(bringin.state["deposits"]) == 2 and len(payouts) == 2, f"nothing is sent twice after the server was killed: {[(x['state'], x['originalAmount'] if 'originalAmount' in x else x.get('amount')) for x in payouts]}")
 
+    page.goto(here)
+    check(page.input_value("#Form_OnchainThreshold") == "950", "the settings are still there")
+
     # A revoked key stops everything, and the page says why.
     bringin.state["revoked"] = True
     invoice, destination = order(store, 0.001, "BTC-LN")

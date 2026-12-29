@@ -27,6 +27,9 @@ public class BringinController(BringinService bringin, BtcPayPayouts payouts, IA
     private async Task<bool> CanConfirm(string? node) => node is not null && (node != BtcPayPayouts.ServerNode ||
         (await authorization.AuthorizeAsync(User, null, Policies.CanModifyServerSettings)).Succeeded);
 
+    /// <summary>950, not 950.0 as it comes back from the saved settings.</summary>
+    private static decimal Plain(decimal value) => value / 1.0000000000000000000000000000m;
+
     private async Task<BringinViewModel> Load(string storeId, BringinForm? sent)
     {
         var settings = bringin.Get(storeId);
@@ -54,10 +57,10 @@ public class BringinController(BringinService bringin, BtcPayPayouts payouts, IA
             model.Form = new BringinForm
             {
                 Lightning = settings.LightningSince is not null,
-                LightningThreshold = settings.LightningThreshold,
+                LightningThreshold = Plain(settings.LightningThreshold),
                 Onchain = settings.OnchainSince is not null,
-                OnchainThreshold = settings.OnchainThreshold,
-                FeeReserve = settings.FeeReserve,
+                OnchainThreshold = Plain(settings.OnchainThreshold),
+                FeeReserve = Plain(settings.FeeReserve),
                 NodeIsOurs = model.Node is not null && settings.OwnNode == model.Node
             };
         return model;
