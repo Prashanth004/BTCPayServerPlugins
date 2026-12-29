@@ -244,9 +244,10 @@ public class BringinService : EventHostedServiceBase
         ? "https://api.bringin.xyz"
         : "https://dev.bringin.xyz");
 
+    // The code of sign-ups that come from BTCPay Server, for personal and business accounts.
     public Uri AppAddress => new(IsLive
-        ? "https://app.bringin.xyz"
-        : "https://dev-app.bringin.xyz");
+        ? "https://app.bringin.xyz/?affiliate=EVILKUKKA"
+        : "https://dev-app.bringin.xyz/?affiliate=EVILKUKKA");
 
     private BringinApi CreateApi(string key)
     {
