@@ -197,6 +197,11 @@ def use(p, server):
         print(saved)
     show("2-settings")
 
+    # The plugin has the onchain sender look every ten minutes. Once a minute here.
+    processor = f"stores/{store}/payout-processors/OnChainAutomatedPayoutSenderFactory"
+    check(api("GET", processor)[0]["intervalSeconds"] == 600, "the automatic senders are set up")
+    api("PUT", processor + "/BTC-CHAIN", {"intervalSeconds": 60, "feeBlockTarget": 6})
+
     # Lightning
     invoice, destination = order(store, 0.002, "BTC-LN")
     check(pay_lightning(destination) == "SUCCEEDED", "a customer pays 0.002 BTC over Lightning")
