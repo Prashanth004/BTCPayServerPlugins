@@ -18,7 +18,6 @@ using BTCPayServer.HostedServices;
 using BTCPayServer.Payments;
 using BTCPayServer.Plugins.Bringin.Core;
 using BTCPayServer.Services.Invoices;
-using BTCPayServer.Services.Notifications;
 using BTCPayServer.Services.Stores;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.Logging;
@@ -42,7 +41,6 @@ public class BringinService : EventHostedServiceBase
     private readonly InvoiceRepository _invoices;
     private readonly IHttpClientFactory _http;
     private readonly BtcPayPayouts _payouts;
-    private readonly NotificationSender _notifications;
     private readonly ILogger<BringinService> _logger;
     private readonly IDataProtector _protector;
     private readonly ForwardStore _forwards;
@@ -55,14 +53,12 @@ public class BringinService : EventHostedServiceBase
     private volatile bool _isLoaded;
 
     public BringinService(EventAggregator events, ILogger<BringinService> logger, StoreRepository stores,
-        InvoiceRepository invoices, IHttpClientFactory http, BtcPayPayouts payouts, NotificationSender notifications,
-        IDataProtectionProvider protection, IOptions<DatabaseOptions> database) : base(events, logger)
+        InvoiceRepository invoices, IHttpClientFactory http, BtcPayPayouts payouts, IDataProtectionProvider protection, IOptions<DatabaseOptions> database) : base(events, logger)
     {
         _stores = stores;
         _invoices = invoices;
         _http = http;
         _payouts = payouts;
-        _notifications = notifications;
         _logger = logger;
         _protector = protection.CreateProtector("BTCPayServer.Plugins.Bringin.ApiKey");
         _forwards = new ForwardStore(async () =>
@@ -171,7 +167,7 @@ public class BringinService : EventHostedServiceBase
             .Select(p => (Payment: p, Method: p.PaymentMethodId == onchain ? Method.Onchain
                 : lightning.Contains(p.PaymentMethodId) ? Method.Lightning : null))
             .Where(p => p.Method is not null &&
-                        p.Payment.ReceivedTime >= (p.Method == Method.Lightning ? settings.LightningSince : settings.OnchainSince))
+                        p.Payment.ReceivedTime >= settings.EnabledSince)
             .Select(p => new Credit(p.Payment.Id, invoice.Id, p.Method!, Money.Coins(p.Payment.Value).Satoshi, p.Payment.ReceivedTime))
             .Where(c => c.AmountSats > 0)
             .ToList();
@@ -180,7 +176,7 @@ public class BringinService : EventHostedServiceBase
 
     private async Task FindMissedPayments(string storeId)
     {
-        if (!_connected.TryGetValue(storeId, out var settings) || (settings.LightningSince ?? settings.OnchainSince) is null)
+        if (!_connected.TryGetValue(storeId, out var settings) || settings.EnabledSince is null)
             return;
         const int page = 200;
         var since = DateTimeOffset.UtcNow - CatchUp;
@@ -220,45 +216,15 @@ public class BringinService : EventHostedServiceBase
             return;
         var report = ConfigOf(storeId, store.StoreName, settings, now) is { } config
             ? await _engine.Run(config, CancellationToken)
-            : StoreReport.Fine with { Problem = "The saved API key cannot be read on this server. Enter a key again." };
+            : StoreReport.Fine with { Problem = "Enter your API key again." };
         _reports[storeId] = report;
-        await Tell(storeId, settings, report);
     });
 
-    private StoreConfig? ConfigOf(string storeId, string name, BringinSettings settings, bool now = false)
-    {
-        ForwardPlanner.Rules? Rules(decimal threshold, DateTimeOffset? since) =>
-            since is null ? null : new(threshold, settings.FeeReserve, now, since);
-        return Unprotect(settings) is { } key
+    private StoreConfig? ConfigOf(string storeId, string name, BringinSettings settings, bool now = false) =>
+        Unprotect(settings) is { } key
             ? new StoreConfig(storeId, name, CreateApi(key),
-                Rules(settings.LightningThreshold, settings.LightningSince),
-                Rules(settings.OnchainThreshold, settings.OnchainSince), settings.WalletId)
+                settings.EnabledSince is { } since ? new(settings.Threshold, now, since) : null, settings.UseLightning, settings.WalletId)
             : null;
-    }
-
-    /// <summary>One notification when something stops, not one a minute. Short outages are not news.</summary>
-    private readonly ConcurrentDictionary<string, (string Problem, DateTimeOffset Since)> _troubles = new();
-    private async Task Tell(string storeId, BringinSettings settings, StoreReport report)
-    {
-        var problem = report.Problem ?? report.LightningProblem ?? report.OnchainProblem;
-        if (problem is null)
-        {
-            _troubles.TryRemove(storeId, out _);
-            if (settings.NotifiedProblem is null)
-                return;
-        }
-        else
-        {
-            var trouble = _troubles.AddOrUpdate(storeId, _ => (problem, DateTimeOffset.UtcNow),
-                (_, known) => known.Problem == problem ? known : (problem, DateTimeOffset.UtcNow));
-            if (settings.NotifiedProblem == problem || DateTimeOffset.UtcNow - trouble.Since < TimeSpan.FromMinutes(15))
-                return;
-            await _notifications.SendNotification(new StoreScope(storeId) { Policy = Policies.CanModifyStoreSettings },
-                new BringinNotification { StoreId = storeId, Problem = problem });
-        }
-        settings.NotifiedProblem = problem;
-        await _stores.UpdateSetting(storeId, BringinSettings.Name, settings);
-    }
 
     private string? Unprotect(BringinSettings settings)
     {
@@ -297,11 +263,6 @@ public class BringinService : EventHostedServiceBase
     public StoreReport Report(string storeId) => _reports.TryGetValue(storeId, out var report) ? report : StoreReport.Fine;
     public Task<IReadOnlyList<Forward>> Recent(string storeId, int count = 20) => _forwards.GetRecent(storeId, count);
 
-    public async Task<long> Waiting(string storeId, string method) =>
-        Get(storeId) is { } settings && (method == Method.Lightning ? settings.LightningSince : settings.OnchainSince) is { } since
-            ? (await _forwards.GetWaiting(storeId, method)).Where(c => c.ReceivedAt >= since).Sum(c => c.AmountSats)
-            : 0;
-
     /// <summary>True when the store still has the settings of version 1.x.</summary>
     public async Task<bool> HasOldConnection(string storeId) =>
         await _stores.GetSettingAsync<OldSettings>(storeId, BringinSettings.OldName) is { ApiKey.Length: > 0 };
@@ -316,10 +277,10 @@ public class BringinService : EventHostedServiceBase
     {
         // Until then a connection that exists is not known, and would be overwritten.
         if (!_isLoaded)
-            return "The server has just started. Try again in a minute.";
+            return "BTCPay Server is starting. Try again in a minute.";
         key = key.Trim();
         if (!BringinApi.LooksLikeKey(key, IsLive))
-            return $"This is not a key of the new Bringin API. It starts with {(IsLive ? "brg_live_" : "brg_test_")}. Keys of older versions do not work here.";
+            return $"Invalid API key. It starts with {(IsLive ? "brg_live_" : "brg_test_")}.";
         BringinApi.KeyInfo info;
         try
         {
@@ -330,7 +291,7 @@ public class BringinService : EventHostedServiceBase
             return e.Message;
         }
         if (!info.OwnWalletsConfirmed || !info.Scopes.Contains("deposits:create") || !info.Scopes.Contains("deposits:read"))
-            return "This key cannot create deposits. Make a new one in Bringin and confirm that payments come from your own wallets.";
+            return "This key can't convert payments. Create a new one in Bringin.";
         // Another business: what was ordered, verified and confirmed for the one before says nothing here.
         if (Get(storeId) is { BusinessId: { } before } && before != info.BusinessId)
             await Disconnect(storeId);
@@ -341,7 +302,6 @@ public class BringinService : EventHostedServiceBase
             settings.Business = info.Business;
             settings.KeyName = info.KeyName;
             settings.KeyExpiresAt = info.ExpiresAt;
-            settings.NotifiedProblem = null;
         }, create: true);
         // The old key could do far more than bring money in. It is not kept.
         await _stores.UpdateSetting<OldSettings>(storeId, BringinSettings.OldName, null);
@@ -373,21 +333,21 @@ public class BringinService : EventHostedServiceBase
         {
             // First, while the key is there to ask whether something has arrived.
             if (Get(storeId) is { } settings)
-                await _engine.Stop(ConfigOf(storeId, "", settings) ?? new StoreConfig(storeId, "", CreateApi("unreadable"), null, null, null), CancellationToken);
+                await _engine.Stop(ConfigOf(storeId, "", settings) ?? new StoreConfig(storeId, "", CreateApi("unreadable"), null, false, null), CancellationToken);
             await _stores.UpdateSetting<BringinSettings>(storeId, BringinSettings.Name, null);
             _connected.TryRemove(storeId, out _);
             _reports.TryRemove(storeId, out _);
-            foreach (var method in new[] { Method.Lightning, Method.Onchain })
-                await _forwards.KeepWaiting(storeId, method);
+            await _forwards.KeepWaiting(storeId);
         }
     }
 
     public Task ForwardNow(string storeId) => Run(storeId, now: true);
 
-    public async Task KeepWaiting(string storeId, string method)
+    /// <summary>What is waiting stays in the wallet as Bitcoin.</summary>
+    public async Task ResetBalance(string storeId)
     {
         using (await _locks.LockAsync(storeId, CancellationToken))
-            await _forwards.KeepWaiting(storeId, method);
+            await _forwards.KeepWaiting(storeId);
         await Run(storeId);
     }
 
@@ -407,7 +367,7 @@ public class BringinService : EventHostedServiceBase
                 declared = await api.VerifyWallet(declared.WalletId, WalletProof.Sign(wallet.AccountKey, wallet.ScriptType, settings.BusinessId ?? "",
                     proof.Address, proof.Message, _payouts.Network.NBitcoinNetwork), CancellationToken);
             await Change(storeId, s => (s.WalletId, s.WalletDerivation, s.WalletVerified) = (declared.WalletId, wallet.Derivation, declared.IsVerified));
-            return declared.IsVerified ? null : "The signature was accepted and is being checked. Try again in a few minutes.";
+            return declared.IsVerified ? null : "Your wallet is being verified. Save again in a few minutes.";
         }
         catch (Exception e) when (e is BringinApiException or InvalidOperationException)
         {

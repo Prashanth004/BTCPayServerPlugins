@@ -10,8 +10,8 @@ public class EngineTests
     private readonly FakePayouts _payouts = new();
     private readonly FakeBringin _bringin = new();
     private DateTimeOffset _now = new(2027, 1, 10, 12, 0, 0, TimeSpan.Zero);
-    private ForwardPlanner.Rules? _lightning = new(0m, 1m);
-    private ForwardPlanner.Rules? _onchain;
+    private ForwardPlanner.Rules? _rules = new(0m);
+    private bool _useLightning = true;
 
     public EngineTests()
     {
@@ -23,7 +23,7 @@ public class EngineTests
     {
         _store.Server = _payouts.Server = new CancellationTokenSource();
         return new ForwardEngine(_store, _payouts, () => _now).Run(new StoreConfig("shop", "Web shop",
-            new BringinApi(new HttpClient(_bringin) { BaseAddress = new Uri("https://bringin.test") }, "k"), _lightning, _onchain, "wallet"),
+            new BringinApi(new HttpClient(_bringin) { BaseAddress = new Uri("https://bringin.test") }, "k"), _rules, _useLightning, "wallet"),
             _store.Server.Token);
     }
 
@@ -34,7 +34,13 @@ public class EngineTests
     }
 
     private Task Stop() => new ForwardEngine(_store, _payouts, () => _now).Stop(new StoreConfig("shop", "Web shop",
-        new BringinApi(new HttpClient(_bringin) { BaseAddress = new Uri("https://bringin.test") }, "k"), null, null, null));
+        new BringinApi(new HttpClient(_bringin) { BaseAddress = new Uri("https://bringin.test") }, "k"), null, true, null));
+
+    private void OnlyOnchain()
+    {
+        _payouts.Wallets.Clear();
+        _payouts.Wallets[Method.Onchain] = 100_000_000;
+    }
 
     private Forward Only => Assert.Single(_store.Forwards);
 
@@ -74,11 +80,11 @@ public class EngineTests
     [Fact]
     public async Task Waits_for_the_threshold_and_then_sends_all_of_it()
     {
-        _lightning = new(100m, 1m);
+        _rules = new(100m);
         _store.Add("a", 60_000);
         var report = await Run();
         Assert.Empty(_store.Forwards);
-        Assert.Equal(60_000, report.LightningWaiting);
+        Assert.Equal(60_000, report.WaitingSats);
         _store.Add("b", 40_000);
         await Run();
         Assert.Equal(99_000, Only.AmountSats);
@@ -88,7 +94,7 @@ public class EngineTests
     [Fact]
     public async Task Forward_now_does_not_wait_for_the_threshold()
     {
-        _lightning = new(500m, 1m, Now: true);
+        _rules = new(500m, Now: true);
         _store.Add("a", 60_000);
         await Run();
         Assert.Equal(ForwardState.Sending, Only.State);
@@ -104,7 +110,7 @@ public class EngineTests
         var report = await Run();
         Assert.Equal(new long[] { 891_000, 594_000 }, _store.Forwards.Select(f => f.AmountSats));
         Assert.Null(_store.Credits["large"].Forward);
-        Assert.Contains("stays in your wallet", report.LightningProblem);
+        Assert.Contains("stays in your Lightning wallet", report.Problem);
         NothingTwice();
     }
 
@@ -149,7 +155,6 @@ public class EngineTests
     [InlineData(HttpStatusCode.Conflict, """{"errorCode":"1374","errorMessage":"x","errorDetails":{"reason":"in_progress"}}""")]
     public async Task Bringin_is_away_and_the_same_request_is_repeated_later(HttpStatusCode status, string body)
     {
-        _payouts.Blocked = null;
         _store.Add("a", 50_000);
         _store.CrashAfter = 1;
         await Assert.ThrowsAsync<ServerStopped>(Run);
@@ -170,7 +175,7 @@ public class EngineTests
     {
         _store.Add("a", 50_000);
         _bringin.Answer = (HttpStatusCode.Forbidden, $$$"""{"errorCode":"{{{code}}}","errorMessage":"{{{message}}}","errorDetails":{"reason":"X"}}""");
-        Assert.Equal(message, (await Run()).Problem);
+        Assert.Equal(new StoreReport(message, 50_000), await Run());
         Assert.Empty(_store.Forwards);
         _bringin.Answer = null;
         await Run();
@@ -251,8 +256,8 @@ public class EngineTests
                 tries.Add(minute);
                 _payouts.All[^1].Progress = PayoutProgress.Cancelled;
             }
-            if (tries.Count >= 4 && _payouts.All.Count == before && report.LightningWaiting > 0)
-                Assert.Contains("did not go through", report.LightningProblem);
+            if (tries.Count >= 4 && _payouts.All.Count == before && report.WaitingSats > 0)
+                Assert.Contains("failed", report.Problem);
             _now = _now.AddMinutes(1);
         }
         Assert.InRange(tries.Count, 4, 7);
@@ -274,24 +279,84 @@ public class EngineTests
     {
         _store.Add("a", 50_000);
         _bringin.AutoSwap = false;
-        Assert.Contains("Auto-swap is off", (await Run()).LightningProblem);
+        Assert.Contains("Turn on auto-swap", (await Run()).Problem);
         Assert.Empty(_store.Forwards);
     }
 
     [Fact]
-    public async Task A_wallet_that_cannot_pay_or_is_not_the_merchants_is_not_used()
+    public async Task Without_a_wallet_that_can_send_nothing_is_ordered()
     {
         _store.Add("a", 50_000);
-        _payouts.Blocked = "This store uses the shared Lightning node of the server.";
-        Assert.Equal(_payouts.Blocked, (await Run()).LightningProblem);
+        _payouts.Wallets.Clear();
+        Assert.Contains("Add a Lightning node or a hot wallet", (await Run()).Problem);
         Assert.Empty(_store.Forwards);
         // Also when it changes after planning.
-        _payouts.Blocked = null;
+        _payouts.Wallets[Method.Lightning] = 100_000_000;
         _store.CrashAfter = 2;
         await Assert.ThrowsAsync<ServerStopped>(Run);
-        _payouts.Blocked = "changed";
+        _payouts.Wallets.Clear();
         await Run();
         Assert.Empty(_payouts.All);
+    }
+
+    [Theory]
+    [InlineData(950_000, Method.Lightning)]
+    [InlineData(960_000, Method.Onchain)]
+    public async Task Up_to_950_euros_goes_over_Lightning_and_more_onchain(long toSend, string method)
+    {
+        _payouts.Wallets[Method.Onchain] = 100_000_000;
+        _rules = new(900m);
+        var received = (long)Math.Ceiling(toSend / 0.99m);
+        // Whichever way it came in.
+        _store.Add("a", received / 2, Method.Lightning);
+        _store.Add("b", received - received / 2, Method.Onchain);
+        await Run();
+        Assert.Equal((method, toSend), (Only.Method, Only.AmountSats));
+        NothingTwice();
+    }
+
+    [Fact]
+    public async Task The_other_wallet_pays_when_the_first_does_not_hold_enough()
+    {
+        // 1,000 euros, but onchain there is nothing.
+        _payouts.Wallets[Method.Onchain] = 0;
+        _store.Add("a", 500_000, minutesAgo: 1);
+        _store.Add("b", 500_000);
+        await Run();
+        Assert.Equal(new[] { (Method.Lightning, 495_000L), (Method.Lightning, 495_000L) }, _store.Forwards.Select(f => (f.Method, f.AmountSats)));
+        // Little on the node and too little for onchain: it waits.
+        var test = new EngineTests();
+        (test._payouts.Wallets[Method.Lightning], test._payouts.Wallets[Method.Onchain]) = (10_000, 100_000_000);
+        test._store.Add("c", 100_000, Method.Onchain);
+        Assert.Equal(100_000, (await test.Run()).WaitingSats);
+        Assert.Empty(test._store.Forwards);
+        test._store.Add("d", 900_000, Method.Onchain);
+        await test.Run();
+        Assert.Equal((Method.Onchain, 990_000L), (test.Only.Method, test.Only.AmountSats));
+    }
+
+    [Fact]
+    public async Task Without_Lightning_everything_goes_onchain_from_950_euros()
+    {
+        _payouts.Wallets[Method.Onchain] = 100_000_000;
+        _useLightning = false;
+        _store.Add("a", 100_000, Method.Onchain);
+        await Run();
+        Assert.Empty(_store.Forwards);
+        _store.Add("b", 900_000, Method.Onchain);
+        await Run();
+        Assert.Equal((Method.Onchain, 990_000L), (Only.Method, Only.AmountSats));
+    }
+
+    [Fact]
+    public async Task What_came_into_a_wallet_that_cannot_send_is_not_paid_by_the_other_one()
+    {
+        _store.Add("cold", 100_000, Method.Onchain);
+        Assert.Equal(StoreReport.Fine, await Run());
+        Assert.Empty(_store.Forwards);
+        _store.Add("a", 50_000);
+        await Run();
+        Assert.Equal(49_500, Only.AmountSats);
     }
 
     [Fact]
@@ -300,7 +365,7 @@ public class EngineTests
         _store.Add("a", 50_000);
         _store.CrashAfter = 1;
         await Assert.ThrowsAsync<ServerStopped>(Run);
-        _lightning = null;
+        _rules = null;
         await Run();
         Assert.Equal(ForwardState.Released, Only.State);
         Assert.Empty(_payouts.All);
@@ -309,14 +374,13 @@ public class EngineTests
     [Fact]
     public async Task Onchain_only_from_950_euros_one_at_a_time_and_with_its_transaction()
     {
-        _lightning = null;
-        _onchain = new(0m, 0m);
+        OnlyOnchain();
         _store.Add("a", 900_000, Method.Onchain);
         await Run();
         Assert.Empty(_store.Forwards);
         _store.Add("b", 100_000, Method.Onchain);
         await Run();
-        Assert.Equal(1_000_000, Only.AmountSats);
+        Assert.Equal(990_000, Only.AmountSats);
         _store.Add("c", 2_000_000, Method.Onchain);
         await Run();
         Assert.Single(_store.Forwards);
@@ -340,7 +404,7 @@ public class EngineTests
         _bringin.DepositStatus = "on_hold";
         await RunLater();
         Assert.Equal(ForwardState.Sent, Only.State);
-        Assert.Contains("checking", Only.Error);
+        Assert.Contains("On hold", Only.Error);
         _store.Add("b", 30_000);
         await Run();
         Assert.Equal(2, _payouts.All.Count);
@@ -364,7 +428,7 @@ public class EngineTests
         _payouts.All[0].Progress = PayoutProgress.InProgress;
         await Stop();
         Assert.Equal(ForwardState.Sending, Only.State);
-        Assert.Empty(await _store.GetWaiting("shop", Method.Lightning));
+        Assert.Empty(await _store.GetWaiting("shop"));
     }
 
     [Fact]
@@ -377,7 +441,7 @@ public class EngineTests
         _bringin.UnknownDeposits = true;
         var report = await RunLater();
         Assert.Equal(ForwardState.Sent, Only.State);
-        Assert.Contains("another Bringin connection", Only.Error);
+        Assert.Contains("another API key", Only.Error);
         Assert.Null(report.Problem);
         _store.Add("b", 50_000);
         await Run();
@@ -432,10 +496,10 @@ public class EngineTests
         Assert.Equal(5, _payouts.All.Count);
         var report = await RunLater(60);
         Assert.Equal(6, _payouts.All.Count);
-        Assert.Contains("still open on your node", report.LightningProblem);
+        Assert.Contains("still pending on your node", report.Problem);
         _bringin.DepositStatus = "converted";
         report = await RunLater();
-        Assert.Null(report.LightningProblem);
+        Assert.Null(report.Problem);
         Assert.Equal(6, _payouts.All.Count);
         NothingTwice();
     }
@@ -443,11 +507,10 @@ public class EngineTests
     [Fact]
     public async Task An_onchain_payment_that_does_not_go_out_is_shown_and_tried_again_after_a_day()
     {
-        _lightning = null;
-        _onchain = new(0m, 0m);
+        OnlyOnchain();
         _store.Add("a", 1_000_000, Method.Onchain);
-        Assert.Null((await Run()).OnchainProblem);
-        Assert.Contains("enough Bitcoin", (await RunLater(121)).OnchainProblem);
+        Assert.Null((await Run()).Problem);
+        Assert.Contains("enough Bitcoin", (await RunLater(121)).Problem);
         Assert.Equal(ForwardState.Sending, Only.State);
         await RunLater(24 * 60);
         Assert.Equal(ForwardState.Released, _store.Forwards[0].State);
@@ -460,13 +523,13 @@ public class EngineTests
     [Fact]
     public async Task Trouble_with_onchain_does_not_stop_Lightning()
     {
-        _onchain = new(0m, 0m);
+        _payouts.Wallets[Method.Onchain] = 100_000_000;
         _payouts.Broken = Method.Onchain;
         _store.Add("a", 1_000_000, Method.Onchain);
         await Run();
         _store.Add("b", 50_000);
         var report = await Run();
-        Assert.Contains("BTCPay Server could not complete a step", report.Problem);
+        Assert.Contains("Something went wrong", report.Problem);
         Assert.Equal(50_000 * 99 / 100, Assert.Single(_payouts.All).Sats);
     }
 
@@ -506,7 +569,7 @@ public class EngineTests
         _store.CrashAfter = 2;
         await Assert.ThrowsAsync<ServerStopped>(Run);
         Assert.Equal(ForwardState.Created, Only.State);
-        _lightning = null;
+        _rules = null;
         await Run();
         Assert.Equal(ForwardState.Released, Only.State);
         Assert.Empty(_payouts.All);
@@ -515,8 +578,7 @@ public class EngineTests
     [Fact]
     public async Task An_onchain_payment_from_another_wallet_is_not_paid_again()
     {
-        _lightning = null;
-        _onchain = new(0m, 0m);
+        OnlyOnchain();
         _store.Add("a", 1_000_000, Method.Onchain);
         await Run();
         // BTCPay saw it arrive, but does not call its own payout paid.
@@ -531,8 +593,7 @@ public class EngineTests
     [Fact]
     public async Task A_transaction_is_remembered_even_when_Bringin_is_away_and_BTCPay_forgets_it()
     {
-        _lightning = null;
-        _onchain = new(0m, 0m);
+        OnlyOnchain();
         _store.Add("a", 1_000_000, Method.Onchain);
         await Run();
         (_payouts.All[0].Progress, _payouts.All[0].Txid) = (PayoutProgress.InProgress, new string('c', 64));
@@ -568,8 +629,8 @@ public class EngineTests
     public async Task What_came_in_while_it_was_off_stays_in_the_wallet()
     {
         _store.Add("before", 50_000, minutesAgo: 10);
-        _lightning = new(0m, 1m, Since: _now);
-        Assert.Equal(0, (await Run()).LightningWaiting);
+        _rules = new(0m, Since: _now);
+        Assert.Equal(0, (await Run()).WaitingSats);
         Assert.Empty(_payouts.All);
         _now = _now.AddMinutes(1);
         _store.Add("after", 30_000);
@@ -580,13 +641,12 @@ public class EngineTests
     [Fact]
     public async Task A_transfer_that_cannot_start_says_why_and_ends_after_a_day()
     {
-        _lightning = null;
-        _onchain = new(0m, 0m);
+        OnlyOnchain();
         _store.Add("a", 1_000_000, Method.Onchain);
         _store.CrashAfter = 2;
         await Assert.ThrowsAsync<ServerStopped>(Run);
-        _payouts.Blocked = "Verify the wallet.";
-        Assert.Equal("Verify the wallet.", (await RunLater()).OnchainProblem);
+        _payouts.Wallets.Clear();
+        Assert.Contains("hot wallet", (await RunLater()).Problem);
         await RunLater(25 * 60);
         Assert.Equal(ForwardState.Released, Only.State);
         Assert.Empty(_payouts.All);
@@ -601,7 +661,7 @@ public class EngineTests
         await Run();
         _bringin.DepositStatus = "expired";
         await RunLater();
-        Assert.Contains("has not arrived at Bringin", (await RunLater(7 * 60)).LightningProblem);
+        Assert.Contains("has not arrived at Bringin", (await RunLater(7 * 60)).Problem);
         Assert.Single(_payouts.All);
     }
 }

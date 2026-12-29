@@ -179,23 +179,23 @@ def use(p, server):
             page.click(button)
         return page.inner_text("main")
 
-    check("Turn the Bitcoin this store receives into euros" in text(), "the page opens after the upload and restart")
+    save = "button[form=bringin-settings], .sticky-header button"
+    check("Automatically convert your Bitcoin to euros." in text(), "the page opens after the upload and restart")
     show("1-connect")
-    page.fill("#apiKey", "wrong")
-    check("not a key of the new Bringin API" in submit('form[action$="/connect" i] button'), "a wrong key is refused")
-    page.fill("#apiKey", bringin.KEY)
-    connected = submit('form[action$="/connect" i] button')
-    check("Test Bakery OÜ" in connected, "the key connects: " + connected[:200].replace("\n", " | "))
-    page.check("#Form_Lightning")
-    page.check("#Form_NodeIsOurs")
-    page.fill("#Form_LightningThreshold", "0")
-    page.check("#Form_Onchain")
-    page.fill("#Form_OnchainThreshold", "950")
-    saved = submit("button[form=bringin-settings]")
-    check("Saved." in saved and "This wallet is verified as yours" in saved, "settings saved, the wallet's signature is right")
-    if "Saved." not in saved:
-        print(saved)
+    page.fill("#Form_ApiKey", "wrong")
+    check("Invalid API key" in submit(save), "a wrong key is refused")
+    page.fill("#Form_ApiKey", bringin.KEY)
+    connected = submit(save)
+    check("Connected." in connected and page.get_attribute("#Form_ApiKey", "placeholder") == "Connected to Test Bakery OÜ", "the key connects")
+    page.check("#Form_Enabled")
+    page.fill("#Form_Threshold", "0")
+    check("Saved." in submit(save) and bringin.state["wallets"]["w1"]["verified"], "one save switches it on, the wallet's signature is right")
     show("2-settings")
+    page.click("text=More options")
+    page.wait_for_timeout(600)
+    page.hover("label[for=Form_UseLightning] + span")
+    page.wait_for_timeout(400)
+    show("3-more-options")
 
     # The plugin has the onchain sender look every ten minutes. Once a minute here.
     processor = f"stores/{store}/payout-processors/OnChainAutomatedPayoutSenderFactory"
@@ -208,24 +208,26 @@ def use(p, server):
     settled(store, invoice)
     until("Lightning becomes euros", lambda: [d for d in deposits("lightning") if d["status"] == "converted"])
     check([d["amountSats"] for d in deposits("lightning")] == [198_000], f"one Lightning transfer of 198000 sats: {deposits('lightning')}")
-    until("the page says so", lambda: "Euros are on your account" in text())
+    until("the page says so", lambda: "Completed" in text())
     check(True, "the page says that the euros are there")
 
-    # Onchain: too little first, then enough
-    for amount in (0.005, 0.02):
-        invoice, destination = order(store, amount, "BTC-CHAIN")
-        bitcoin("sendtoaddress", destination, amount)
-        mine(2)
-        settled(store, invoice)
-        if amount == 0.005:
-            time.sleep(15)
-            check(not deposits("onchain") and "0.00500000 BTC" in text(), "500 euros onchain wait in the wallet")
-    sent = until("the onchain transfer leaves", lambda: [d for d in deposits("onchain") if d["txid"]], 420)
-    check(sent[0]["amountSats"] == 2_475_000, f"both onchain payments in one transfer: {sent}")
+    # By the amount: both come in onchain, the small one leaves over Lightning.
+    invoice, destination = order(store, 0.005, "BTC-CHAIN")
+    bitcoin("sendtoaddress", destination, 0.005)
     mine(2)
-    until("onchain becomes euros", lambda: text().count("Euros are on your account") >= 2, 240)
+    settled(store, invoice)
+    until("500 euros go over Lightning", lambda: len([d for d in deposits("lightning") if d["status"] == "converted"]) == 2)
+    check([d["amountSats"] for d in deposits("lightning")] == [198_000, 495_000] and not deposits("onchain"), "500 euros go over Lightning, although they came in onchain")
+    invoice, destination = order(store, 0.02, "BTC-CHAIN")
+    bitcoin("sendtoaddress", destination, 0.02)
+    mine(2)
+    settled(store, invoice)
+    sent = until("the onchain transfer leaves", lambda: [d for d in deposits("onchain") if d["txid"]], 420)
+    check(sent[0]["amountSats"] == 1_980_000, f"2,000 euros go onchain: {sent}")
+    mine(2)
+    until("onchain becomes euros", lambda: text().count("Completed") >= 3, 240)
     check(True, "the page says so for onchain too")
-    show("3-transfers")
+    show("4-transactions")
 
     # A restart repeats nothing.
     server.kill()
@@ -234,10 +236,10 @@ def use(p, server):
     sign_in()
     time.sleep(75)
     payouts = api("GET", f"stores/{store}/payouts?includeCancelled=true")
-    check(len(bringin.state["deposits"]) == 2 and len(payouts) == 2, f"nothing is sent twice after the server was killed: {[(x['state'], x['originalAmount'] if 'originalAmount' in x else x.get('amount')) for x in payouts]}")
+    check(len(bringin.state["deposits"]) == 3 and len(payouts) == 3, f"nothing is sent twice after the server was killed: {[(x['state'], x['originalAmount'] if 'originalAmount' in x else x.get('amount')) for x in payouts]}")
 
     page.goto(here)
-    check(page.input_value("#Form_OnchainThreshold") == "950", "the settings are still there")
+    check(page.input_value("#Form_Threshold") == "0" and page.is_checked("#Form_Enabled"), "the settings are still there")
 
     # A revoked key stops everything, and the page says why.
     bringin.state["revoked"] = True
@@ -245,15 +247,24 @@ def use(p, server):
     pay_lightning(destination)
     settled(store, invoice)
     until("the page tells", lambda: "revoked" in text(), 120)
-    check(len(bringin.state["deposits"]) == 2 and "0.00100000 BTC" in text(), "with a revoked key the payment stays in the wallet, and the page says why")
-    show("4-revoked")
+    check(len(bringin.state["deposits"]) == 3 and "0.00100000 BTC" in text(), "with a revoked key the payment stays in the wallet, and the page says why")
+    show("6-revoked")
     bringin.state["revoked"] = False
-    until("it goes on by itself", lambda: len([d for d in deposits("lightning") if d["status"] == "converted"]) == 2)
+    until("it goes on by itself", lambda: len([d for d in deposits("lightning") if d["status"] == "converted"]) == 3)
     check(True, "it goes on by itself once the key works again")
     page.goto(f"{SERVER}/dashboard/{store}")
     page.goto(f"{SERVER}/stores/{store}")
     show("5-dashboard")
-    disconnected = (page.goto(here), submit('form[action$="/disconnect" i] button'))[1]
+    # Without Lightning.
+    page.goto(here)
+    page.click("text=More options")
+    page.wait_for_timeout(600)
+    page.uncheck("#Form_UseLightning")
+    check("Onchain starts at €950." in submit(save), "without Lightning the threshold starts at 950 euros")
+    show("7-without-lightning")
+    page.fill("#Form_Threshold", "950")
+    check("Saved." in submit(save), "and is saved from there")
+    disconnected = (page.goto(here), page.click("text=More options"), page.wait_for_timeout(600), submit('button[form=bringin-disconnect]'))[-1]
     check("Disconnected." in disconnected, "disconnects")
     server.terminate()
 
