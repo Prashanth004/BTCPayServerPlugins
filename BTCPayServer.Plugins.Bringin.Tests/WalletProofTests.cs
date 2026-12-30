@@ -40,9 +40,9 @@ public class WalletProofTests
         var account = Master.Derive(new KeyPath("84'/0'/0'"));
         const string own = "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu";
         const string other = "bc1qnjg0jd8228aq7egyzacy8cys3knf9xvrerkf9g";
-        string Try(string address, string message)
+        string Try(string address, string message, string business = "b1")
         {
-            try { return WalletProof.Sign(account, WalletProof.NativeSegwit, "b1", address, message, Network.Main, Now); }
+            try { return WalletProof.Sign(account, WalletProof.NativeSegwit, business, address, message, Network.Main, Now); }
             catch (InvalidOperationException) { return "refused"; }
         }
         Assert.Equal("refused", Try(other, Message(other)));
@@ -51,6 +51,8 @@ public class WalletProofTests
         Assert.Equal("refused", Try(own, Message(own) + " "));
         Assert.Equal("refused", Try(own, Message(own, business: "another business")));
         Assert.Equal("refused", Try(own, Message(own, date: "10/02/2027")));
+        const string text = "b1. I also agree to pay";
+        Assert.Equal("refused", Try(own, Message(own, business: text), text));
         Assert.True(Try(own, Message(own, date: "09/01/2027")) != "refused", "yesterday, around midnight");
     }
 }

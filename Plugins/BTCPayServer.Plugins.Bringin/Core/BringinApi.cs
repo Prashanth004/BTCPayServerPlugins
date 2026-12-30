@@ -12,7 +12,6 @@ namespace BTCPayServer.Plugins.Bringin.Core;
 
 /// <summary>
 /// Bringin's business API. The key can bring Bitcoin in as euros and nothing else.
-/// Guide: docs/api/business-api.md in bringin-core.
 /// </summary>
 public class BringinApi
 {
@@ -125,7 +124,7 @@ public class BringinApiException(string message, HttpStatusCode? status, string?
     /// <summary>No answer, overloaded, or a proxy's page: the next request would end the same way.</summary>
     public bool IsAway => (Status is HttpStatusCode.NotFound && Code is null or "404") || Status is null or HttpStatusCode.TooManyRequests or HttpStatusCode.BadGateway or
         HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout;
-    /// <summary>A 404 of the API itself about this deposit, not one of a proxy or of an API that is switched off.</summary>
+    /// <summary>A 404 of the API itself about this deposit, not one of a proxy.</summary>
     public bool IsUnknownDeposit => Status is HttpStatusCode.NotFound && Code == "1376";
     /// <summary>
     /// The request was understood and refused, so asking the same again is pointless. Everything

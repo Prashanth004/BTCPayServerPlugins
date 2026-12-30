@@ -10,7 +10,7 @@ public class BringinPlugin : BaseBTCPayServerPlugin
 {
     public const string HttpClient = "bringin";
 
-    // Older versions have known holes through which the funds of a server can be taken.
+    // Needs the payouts of 2.5.0.
     public override IBTCPayServerPlugin.PluginDependency[] Dependencies { get; } =
     {
         new() { Identifier = nameof(BTCPayServer), Condition = ">=2.5.0" }

@@ -110,7 +110,7 @@ public class BringinController(BringinService bringin, BtcPayPayouts payouts) : 
     public async Task<IActionResult> Disconnect(string storeId)
     {
         await bringin.Disconnect(storeId);
-        return Back(storeId, null, "Disconnected. New payments stay in your wallet as Bitcoin.");
+        return Back(storeId, null, "Disconnected. New payments stay in your wallet as Bitcoin. Automatic payouts stay as they are.");
     }
 
     private IActionResult Back(string storeId, string? problem, string success)

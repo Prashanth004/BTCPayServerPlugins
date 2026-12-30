@@ -9,8 +9,8 @@ namespace BTCPayServer.Plugins.Bringin.Core;
 public static class ForwardPlanner
 {
     /// <summary>
-    /// Up to here a transfer goes over Lightning, above it onchain. Above EUR 1,000 Bringin takes no Lightning
-    /// payment, and the euro price moves between our reading it and the payment.
+    /// Up to here a transfer goes over Lightning, above it onchain. With some room, because the euro price
+    /// moves between our reading it and the payment.
     /// </summary>
     public const decimal LightningMaxEuros = 950m;
     /// <summary>The rest stays in the wallet for network fees, as in version 1.</summary>

@@ -36,10 +36,13 @@
             </div>
             @if (settings is not null)
             {
-                <div class="form-group d-flex align-items-center">
-                    <input asp-for="Form.Enabled" type="checkbox" class="btcpay-toggle me-3" />
-                    <label asp-for="Form.Enabled" class="form-label mb-0 me-1">Enabled</label>
-                    <span data-bs-toggle="tooltip" title="Also turns on automatic payouts for this store."><vc:icon symbol="info" /></span>
+                <div class="form-group">
+                    <div class="d-flex align-items-center">
+                        <input asp-for="Form.Enabled" type="checkbox" class="btcpay-toggle me-3" />
+                        <label asp-for="Form.Enabled" class="form-label mb-0 me-1">Enabled</label>
+                        <span data-bs-toggle="tooltip" title="If this store has a hot wallet, its public key is shared with Bringin and signs one message, to show that the wallet is yours."><vc:icon symbol="info" /></span>
+                    </div>
+                    <div class="form-text">Also sends the other approved payouts of this store automatically.</div>
                 </div>
                 <div class="form-group">
                     <label asp-for="Form.Threshold" class="form-label">Threshold</label>

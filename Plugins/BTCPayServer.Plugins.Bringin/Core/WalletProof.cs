@@ -2,6 +2,7 @@
 using System;
 using System.Globalization;
 using System.Linq;
+using System.Text.RegularExpressions;
 using NBitcoin;
 using NBitcoin.BIP322;
 
@@ -28,6 +29,9 @@ public static class WalletProof
         var type = scriptType == NativeSegwit ? ScriptPubKeyType.Segwit : ScriptPubKeyType.Legacy;
         if (key.PubKey.GetAddress(type, network).ToString() != address)
             throw new InvalidOperationException("Bringin asks for a signature of an address that is not the first one of this wallet.");
+        // Bringin gives this id, and it becomes a part of the message.
+        if (!Regex.IsMatch(businessId, "^[A-Za-z0-9-]{1,64}\\z"))
+            throw new InvalidOperationException("Bringin gave an unexpected account id.");
         var today = (now ?? DateTimeOffset.UtcNow).UtcDateTime.Date;
         if (!new[] { -1, 0, 1 }.Any(day => message == Message(address, businessId, today.AddDays(day))))
             throw new InvalidOperationException("Bringin asks for a signature under an unexpected message.");

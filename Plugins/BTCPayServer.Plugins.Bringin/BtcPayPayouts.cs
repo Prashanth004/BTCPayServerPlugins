@@ -109,7 +109,7 @@ public class BtcPayPayouts(
         var wallet = GetWallet(store);
         if (wallet is null)
             return (null, "This store has no Bitcoin wallet.");
-        // Bringin's partner can check single-key Native SegWit and legacy wallets.
+        // Only single-key Native SegWit and legacy wallets can be verified.
         var scriptType = wallet.AccountDerivation switch
         {
             DirectDerivationStrategy { Segwit: true } => WalletProof.NativeSegwit,

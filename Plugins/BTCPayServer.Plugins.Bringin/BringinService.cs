@@ -304,7 +304,7 @@ public class BringinService : EventHostedServiceBase
             settings.KeyName = info.KeyName;
             settings.KeyExpiresAt = info.ExpiresAt;
         }, create: true);
-        // The old key could do far more than bring money in. It is not kept.
+        // The key of version 1 has no use any more. It is not kept.
         await _stores.UpdateSetting<OldSettings>(storeId, BringinSettings.OldName, null);
         return null;
     }

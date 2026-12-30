@@ -395,7 +395,7 @@ public class ForwardEngine(IForwardStore store, IPayouts payouts, Func<DateTimeO
     private const string NoWallet = "Add a Lightning node or a hot wallet to convert payments.";
     private const string OtherConnection = "Made with another API key. Check it in Bringin.";
 
-    /// <summary>Once a minute for an hour, then once an hour: a check at Bringin's partner can take days.</summary>
+    /// <summary>Once a minute for an hour, then once an hour: some deposits take longer.</summary>
     private bool IsDue(Forward forward)
     {
         var sinceUpdate = Now.UtcDateTime - forward.UpdatedAt;
