@@ -1,6 +1,6 @@
 name: Bringin test release
 
-# Publishes the file that a passed run has built and tested, unchanged.
+# Adds the file that a passed run has built and tested, unchanged, to a release.
 on:
   push:
     tags:
@@ -24,5 +24,6 @@ jobs:
           gh run download "$TESTED_RUN" -n BTCPayServer.Plugins.Bringin -D package
           file="$(find package -name '*.btcpay' | head -1)"
           sha256sum "$file"
-          gh release create "$GITHUB_REF_NAME" "$file" --prerelease --title "Bringin 2.0.0 for BTCPay Server, test version" \
-            --notes "Needs BTCPay Server 2.5.0 or newer. Server settings, Plugins, upload the .btcpay file, restart."
+          # The release is published by hand, which also makes the tag.
+          for i in 1 2 3 4 5 6; do gh release view "$GITHUB_REF_NAME" > /dev/null && break; sleep 5; done
+          gh release upload "$GITHUB_REF_NAME" "$file"
