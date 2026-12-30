@@ -93,7 +93,7 @@ def answer(method, path, body, key):
     if path == "deposit-options":
         return {"autoSwapActive": True, "eurosPerBitcoin": RATE,
                 "lightning": {"minimumSats": 1000, "maximumSats": 950_000, "minimumEuros": 1, "maximumEuros": 950},
-                "onchain": {"minimumSats": 950_000, "maximumSats": None, "minimumEuros": 950, "maximumEuros": None}}
+                "onchain": {"minimumSats": 1900, "maximumSats": None, "minimumEuros": 1.9, "maximumEuros": None}}
     parts = path.split("/")
     if method == "POST" and path in ("deposits/lightning", "deposits/onchain"):
         return shown(order(parts[1], body, key))

@@ -10,10 +10,12 @@ Automatically converts the Bitcoin your store receives to euros on your Bringin 
 
 ## How it works
 
-- **Threshold:** once this much has come in, it is converted. It starts at €2, or at €950 without Lightning.
+- **Threshold:** once this much has come in, it is converted. It starts at €2 and counts for
+  each wallet.
 - **Lightning or onchain:** each wallet sends only what it received. Lightning payments go over Lightning, onchain
-  payments onchain once they add up to €950. A single Lightning payment above €950 stays in your wallet.
-- **Fees:** 1% stays in your wallet for network fees. The actual fees can be higher.
+  payments onchain. A single Lightning payment above €950 stays in your wallet.
+- **Fees:** 1% stays in your wallet for network fees. The actual fees can be higher, above all for small onchain
+  transfers. A higher threshold means fewer of them.
 - **Automatic payouts:** each transfer is a normal payout, which you see under **Payouts**. Connecting turns on automatic
   payouts, so other approved payouts of the store are sent too. They stay on when you disconnect.
 
@@ -24,6 +26,7 @@ Automatically converts the Bitcoin your store receives to euros on your Bringin 
 - If the store has a hot wallet, its public key is shared with Bringin and it signs one message, to show that the wallet
   is yours. With the public key Bringin can see the balance and payments of that wallet, but not spend from it.
 - Payments from before you enabled it stay in your wallet. Refunds are not taken into account.
+- If you change the wallet of the store, save the settings again. What is waiting is then sent from the new wallet.
 - If a transfer fails, the Bitcoin stays in your wallet and is tried again.
 
 ## Coming from version 1

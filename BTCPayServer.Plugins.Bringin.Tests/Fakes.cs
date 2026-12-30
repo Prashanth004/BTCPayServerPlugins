@@ -117,6 +117,10 @@ public class FakePayouts : IPayouts
     /// <summary>This wallet does not answer.</summary>
     public string? Silent;
 
+    /// <summary>These wallets were added after the last save.</summary>
+    public HashSet<string> New = [];
+    public Task<bool> NeedsSaving(string storeId, string method, CancellationToken ct) => Task.FromResult(New.Contains(method));
+
     public Task<long?> Spendable(string storeId, string method, CancellationToken ct) => method == Silent
         ? throw new TaskCanceledException("No answer")
         : Task.FromResult<long?>(Wallets.TryGetValue(method, out var sats) ? sats : null);
@@ -154,6 +158,7 @@ public class FakePayouts : IPayouts
 public class FakeBringin : HttpMessageHandler
 {
     public decimal Rate = 100_000m;
+    public decimal OnchainMinimum = 1.9m;
     public bool AutoSwap = true;
     public int Invoices;
     public readonly Dictionary<string, (string Id, long Sats)> Deposits = new();
@@ -176,7 +181,7 @@ public class FakeBringin : HttpMessageHandler
             return Reply(HttpStatusCode.OK, FormattableString.Invariant($$"""
                 {"autoSwapActive":{{(AutoSwap ? "true" : "false")}},"eurosPerBitcoin":{{Rate}},
                  "lightning":{"minimumSats":1000,"maximumSats":{{(long)(990 / Rate * 100_000_000)}},"minimumEuros":1,"maximumEuros":990},
-                 "onchain":{"minimumSats":{{(long)(950 / Rate * 100_000_000)}},"minimumEuros":950} }
+                 "onchain":{"minimumSats":{{(long)(OnchainMinimum / Rate * 100_000_000)}},"minimumEuros":{{OnchainMinimum}}} }
                 """));
         if (request.Method == HttpMethod.Post && path is "deposits/lightning" or "deposits/onchain")
         {

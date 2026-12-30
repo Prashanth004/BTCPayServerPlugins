@@ -223,7 +223,7 @@ public class BringinService : EventHostedServiceBase
     private StoreConfig? ConfigOf(string storeId, string name, BringinSettings settings, bool now = false) =>
         Unprotect(settings) is { } key
             ? new StoreConfig(storeId, name, CreateApi(key),
-                settings.EnabledSince is { } since ? new(settings.Threshold, now, since) : null, settings.WalletId)
+                settings.EnabledSince is { } since ? new(Math.Max(settings.Threshold, BringinController.MinimumThreshold), now, since) : null, settings.WalletId)
             : null;
 
     private string? Unprotect(BringinSettings settings)

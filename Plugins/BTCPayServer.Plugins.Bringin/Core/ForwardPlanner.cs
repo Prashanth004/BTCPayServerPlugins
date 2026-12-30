@@ -23,8 +23,11 @@ public static class ForwardPlanner
 
     public record Plan(string Method, IReadOnlyList<Credit> Credits, long AmountSats);
 
+    /// <summary>Why nothing goes although the threshold is reached.</summary>
+    public enum Lack { None, Payments, Balance }
+
     /// <param name="TooLarge">Payments that this wallet cannot send. They stay where they are.</param>
-    public record Outcome(Plan? Next, int TooLarge);
+    public record Outcome(Plan? Next, int TooLarge, Lack Lack = Lack.None);
 
     /// <summary>A wallet sends only what came into it.</summary>
     public static Outcome For(IEnumerable<Credit> credits, Rules rules, BringinApi.DepositOptions options, Wallet wallet)
@@ -41,8 +44,12 @@ public static class ForwardPlanner
         // Not counted, or the threshold would always be reached.
         var fitting = ordered.Where(c => ToSend(c.AmountSats) <= limit).ToList();
         var tooLarge = ordered.Count - fitting.Count;
-        if (!rules.Now && fitting.Sum(c => c.AmountSats) < Sats(rules.ThresholdEuros))
+        var total = fitting.Sum(c => c.AmountSats);
+        if (total == 0 || (!rules.Now && total < Sats(rules.ThresholdEuros)))
             return new Outcome(null, tooLarge);
+        var minimum = Math.Max(1, limits.MinimumSats);
+        if (ToSend(total) < minimum)
+            return new Outcome(null, tooLarge, Lack.Payments);
 
         // Oldest first, whole payments only, as many as fit.
         var chosen = new List<Credit>();
@@ -52,7 +59,9 @@ public static class ForwardPlanner
             chosen.Add(credit);
             sum += credit.AmountSats;
         }
-        return new Outcome(ToSend(sum) < Math.Max(1, limits.MinimumSats) ? null : new Plan(wallet.Method, chosen, ToSend(sum)), tooLarge);
+        return ToSend(sum) < minimum
+            ? new Outcome(null, tooLarge, Lack.Balance)
+            : new Outcome(new Plan(wallet.Method, chosen, ToSend(sum)), tooLarge);
     }
 
     private static long ToSend(long sats) => (long)Math.Floor(sats * SentPercent / 100m);

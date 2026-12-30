@@ -14,6 +14,8 @@ public interface IPayouts
 {
     /// <summary>What the wallet for this method can send now in sats, or null when it cannot send by itself.</summary>
     Task<long?> Spendable(string storeId, string method, CancellationToken ct);
+    /// <summary>The store has a wallet for this method that was not there, or was another one, at the last save.</summary>
+    Task<bool> NeedsSaving(string storeId, string method, CancellationToken ct);
     /// <summary>
     /// Creates an approved payout of exactly this amount. Throws <see cref="WrongDestinationException"/> when
     /// the invoice or address is not what was asked for. Null: BTCPay does not take it now.
@@ -463,13 +465,12 @@ public class ForwardEngine(IForwardStore store, IPayouts payouts, Func<DateTimeO
                 log?.Invoke(e);
                 note = method == Method.Lightning ? "Your Lightning node doesn't answer. Check your node." : "Your Bitcoin wallet doesn't answer.";
             }
-        if (spendable.Count == 0)
-            return note ?? NoWallet;
         // What a wallet holds that cannot send stays there, and the merchant sees it.
         List<Credit> Sendable(List<Credit> all) => all.Where(c => spendable.ContainsKey(c.Method)).ToList();
-        if (Sendable(credits).Count < credits.Count)
-            note ??= credits.Any(c => c.Method == Method.Onchain && !spendable.ContainsKey(c.Method))
-                ? "Onchain payments stay in your wallet. Converting them needs a hot wallet."
+        foreach (var method in credits.Select(c => c.Method).Distinct().Where(m => !spendable.ContainsKey(m)))
+            note ??= await payouts.NeedsSaving(config.StoreId, method, ct) ? "Save the settings again to use your new wallet."
+                : spendable.Count == 0 ? NoWallet
+                : method == Method.Onchain ? "Onchain payments stay in your wallet. Converting them needs a hot wallet."
                 : "Lightning payments stay in your wallet. Converting them needs a Lightning node.";
         credits = Sendable(credits);
         if (credits.Count == 0)
@@ -479,35 +480,45 @@ public class ForwardEngine(IForwardStore store, IPayouts payouts, Func<DateTimeO
             return AutoSwapOff;
 
         foreach (var (method, funds) in spendable)
+            // Trouble with one wallet does not hold up the other.
+            await Try(round, () => Send(method, funds), ct);
+        return note;
+
+        async Task Send(string method, long funds)
+        {
             for (var i = 0; i < MaxOpenLightning; i++)
             {
                 var open = (await store.GetOpen(config.StoreId)).Where(f => f.State != ForwardState.Sent && f.Method == method).ToList();
                 var outcome = ForwardPlanner.For(credits, i == 0 ? rules : rules with { ThresholdEuros = 0 }, options,
                     new ForwardPlanner.Wallet(method, Math.Max(0, funds - open.Sum(f => f.AmountSats))));
                 if (outcome.TooLarge > 0)
-                    note = "A payment above €950 stays in your Lightning wallet.";
+                    note = $"A payment above €{ForwardPlanner.LightningMaxEuros} stays in your Lightning wallet.";
+                else if (outcome.Lack == ForwardPlanner.Lack.Payments && rules.Now)
+                    note ??= "There is too little to convert yet.";
+                else if (outcome.Lack == ForwardPlanner.Lack.Balance && open.Count == 0)
+                    note ??= $"Your {(method == Method.Lightning ? "Lightning" : "Bitcoin")} wallet holds less than what is waiting.";
                 // One that hangs on the node for long does not take a place for ever. Onchain every deposit goes to
                 // the same address, which BTCPay pays one at a time.
                 var places = open.Count(f => !(method == Method.Lightning && HasExpired(f, -LateLightning)));
                 if (outcome.Next is not { } plan || places >= (method == Method.Lightning ? MaxOpenLightning : 1))
-                    break;
+                    return;
                 // After failures the next try waits longer each time: 5, 10, 20, 40, then 60 minutes.
                 var (failures, last) = await store.GetFailures(config.StoreId, method);
                 if (!rules.Now && failures > 0 && last is { } at &&
                     Now.UtcDateTime - at < TimeSpan.FromMinutes(Math.Min(60, 5 * Math.Pow(2, Math.Min(failures, 10) - 1))))
                 {
                     note = failures < 3 ? note : "The last payments to Bringin failed. We'll try again within an hour.";
-                    break;
+                    return;
                 }
                 var forward = await store.Plan(config.StoreId, method, plan.Credits, plan.AmountSats);
                 if (forward is null)
-                    break;
+                    return;
                 await Advance(round, forward, ct);
                 credits = Sendable(await Credits());
                 if (forward.State == ForwardState.Released)
-                    break;
+                    return;
             }
-        return note;
+        }
     }
 
     private async Task Move(Forward forward, string to)

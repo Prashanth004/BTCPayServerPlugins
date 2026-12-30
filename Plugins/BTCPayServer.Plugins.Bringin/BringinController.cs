@@ -17,9 +17,8 @@ namespace BTCPayServer.Plugins.Bringin;
 [Route("plugins/{storeId}/Bringin")]
 public class BringinController(BringinService bringin, BtcPayPayouts payouts) : Controller
 {
-    /// <summary>Below this Bringin takes no onchain payment.</summary>
-    public const decimal OnchainMinimum = 950;
-    public const decimal LightningMinimum = 2;
+    /// <summary>In euros, for both wallets. A store starts with it.</summary>
+    public const decimal MinimumThreshold = 2;
 
     private StoreData Store => HttpContext.GetStoreData();
 
@@ -42,8 +41,8 @@ public class BringinController(BringinService bringin, BtcPayPayouts payouts) : 
             Form = sent ?? (settings is null ? new BringinForm() : new BringinForm
             {
                 Enabled = settings.EnabledSince is not null,
-                // 950, not 950.0 as it comes back from the saved settings.
-                Threshold = settings.Threshold / 1.0000000000000000000000000000m
+                // 2, not 2.0 as it comes back from the saved settings.
+                Threshold = Math.Max(settings.Threshold, MinimumThreshold) / 1.0000000000000000000000000000m
             })
         };
     }
@@ -54,8 +53,6 @@ public class BringinController(BringinService bringin, BtcPayPayouts payouts) : 
     {
         var isNew = bringin.Get(storeId) is null;
         var hasLightning = await payouts.HasLightning(Store);
-        if (!isNew && form.Threshold < OnchainMinimum && !hasLightning)
-            ModelState.AddModelError("Form.Threshold", $"Onchain starts at €{OnchainMinimum}.");
         if (!ModelState.IsValid)
             return View(nameof(Index), await Load(storeId, form));
         if (isNew || !string.IsNullOrWhiteSpace(form.ApiKey))
@@ -70,7 +67,7 @@ public class BringinController(BringinService bringin, BtcPayPayouts payouts) : 
         {
             // Only what arrives from now on: earlier payments were not meant for this.
             settings.EnabledSince = form.Enabled ? settings.EnabledSince ?? DateTimeOffset.UtcNow : null;
-            settings.Threshold = !isNew ? form.Threshold : hasLightning ? LightningMinimum : OnchainMinimum;
+            settings.Threshold = form.Threshold;
         });
         var done = isNew ? "Connected." : "Saved.";
         if (!form.Enabled)
@@ -84,7 +81,8 @@ public class BringinController(BringinService bringin, BtcPayPayouts payouts) : 
         var problem = payouts.NeedsVerification(Store, bringin.Get(storeId)!) ? await bringin.VerifyWallet(storeId) : null;
         if (problem is null)
             await payouts.SetUpSending(storeId, Method.Onchain);
-        return Back(storeId, problem, done);
+        // The rest works without it.
+        return Back(storeId, isNew && problem is not null ? $"Connected. {problem}" : problem, done);
     }
 
     [HttpPost("convert")]
@@ -122,8 +120,8 @@ public class BringinForm
 {
     public string? ApiKey { get; set; }
     public bool Enabled { get; set; } = true;
-    [Range((double)BringinController.LightningMinimum, 1_000_000, ErrorMessage = "Enter an amount from {1} to 1,000,000.")]
-    public decimal Threshold { get; set; } = BringinController.LightningMinimum;
+    [Range((double)BringinController.MinimumThreshold, 1_000_000, ErrorMessage = "Enter an amount from {1} to 1,000,000.")]
+    public decimal Threshold { get; set; } = BringinController.MinimumThreshold;
 }
 
 public class BringinViewModel

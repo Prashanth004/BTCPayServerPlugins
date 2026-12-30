@@ -52,14 +52,14 @@
                     <label asp-for="Form.Threshold" class="form-label">Threshold</label>
                     @if (Model.HasLightning && Model.HasHotWallet)
                     {
-                        <span data-bs-toggle="tooltip" title="Each wallet sends only what it received. Onchain starts at €@BringinController.OnchainMinimum."><vc:icon symbol="info" /></span>
+                        <span data-bs-toggle="tooltip" title="Counted for each wallet. Each wallet sends only what it received."><vc:icon symbol="info" /></span>
                     }
                     <div class="input-group" style="max-width:14rem">
-                        <input asp-for="Form.Threshold" type="number" min="@BringinController.LightningMinimum" step="any" class="form-control" />
+                        <input asp-for="Form.Threshold" type="number" min="@BringinController.MinimumThreshold" step="any" class="form-control" />
                         <span class="input-group-text">EUR</span>
                     </div>
                     <span asp-validation-for="Form.Threshold" class="text-danger"></span>
-                    <div class="form-text">Converts once this is reached, from €@(Model.HasLightning ? BringinController.LightningMinimum : BringinController.OnchainMinimum).</div>
+                    <div class="form-text">Converts once this is reached, from €@BringinController.MinimumThreshold.</div>
                 </div>
                 <button type="submit" form="bringin-disconnect" class="btn btn-link text-danger p-0 mb-3" permission="@Policies.CanModifyStoreSettings">Disconnect</button>
             }

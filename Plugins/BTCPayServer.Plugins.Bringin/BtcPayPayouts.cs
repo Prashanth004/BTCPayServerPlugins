@@ -82,6 +82,17 @@ public class BtcPayPayouts(
         return long.MaxValue / 1000;
     }
 
+    public async Task<bool> NeedsSaving(string storeId, string method, CancellationToken ct)
+    {
+        if (await stores.FindStore(storeId) is not { } store)
+            return false;
+        var isSetUp = await FindProcessor(storeId, method) is not null;
+        if (method == Method.Lightning)
+            return !isSetUp && await HasLightning(store);
+        return HasHotWallet(store) && (!isSetUp || await stores.GetSettingAsync<BringinSettings>(storeId, BringinSettings.Name) is not { } settings ||
+            NeedsVerification(store, settings));
+    }
+
     private static readonly PaymentMethodId LightningId = PaymentTypes.LN.GetPaymentMethodId("BTC");
 
     private LightningPaymentMethodConfig? GetNode(StoreData store) =>

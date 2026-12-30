@@ -304,48 +304,48 @@ public class EngineTests
         _payouts.Wallets[Method.Onchain] = 100_000_000;
         _rules = new(2m);
         _store.Add("light", 50_000);
-        _store.Add("chain", 500_000, Method.Onchain);
-        var report = await Run();
-        Assert.Equal((Method.Lightning, 49_500L), (Only.Method, Only.AmountSats));
-        // 500 euros are too little for onchain. They wait, although the node could pay them.
-        Assert.Equal((null, 500_000L), (report.Problem, report.WaitingSats));
-        _store.Add("chain2", 500_000, Method.Onchain);
+        _store.Add("chain", 2_100, Method.Onchain);
         await Run();
-        Assert.Equal(new[] { (Method.Lightning, 49_500L), (Method.Onchain, 990_000L) }, _store.Forwards.Select(f => (f.Method, f.AmountSats)));
+        Assert.Equal(new[] { (Method.Lightning, 49_500L), (Method.Onchain, 2_079L) }, _store.Forwards.Select(f => (f.Method, f.AmountSats)));
         NothingTwice();
     }
 
     [Fact]
-    public async Task One_wallet_does_not_reach_the_threshold_for_the_other()
+    public async Task The_threshold_counts_for_each_wallet()
     {
         _payouts.Wallets[Method.Onchain] = 100_000_000;
         _rules = new(1_200m);
         _store.Add("chain", 1_300_000, Method.Onchain);
-        _store.Add("light", 1_000);
+        _store.Add("light", 700_000);
         await Run();
         Assert.Equal((Method.Onchain, 1_287_000L), (Only.Method, Only.AmountSats));
     }
 
     [Fact]
-    public async Task Sends_no_more_than_the_wallet_holds()
+    public async Task Says_why_nothing_goes()
     {
-        _payouts.Wallets[Method.Lightning] = 60_000;
         _store.Add("a", 50_000, minutesAgo: 1);
         _store.Add("b", 50_000);
+        _payouts.Wallets[Method.Lightning] = 60_000;
         await Run();
         Assert.Equal(49_500, Only.AmountSats);
-    }
+        _payouts.All[0].Progress = PayoutProgress.Paid;
+        _payouts.Wallets[Method.Lightning] = 10_000;
+        await Run();
+        Assert.Contains("holds less than what is waiting", (await Run()).Problem);
 
-    [Fact]
-    public async Task Without_Lightning_everything_goes_onchain_from_950_euros()
-    {
-        OnlyOnchain();
-        _store.Add("a", 100_000, Method.Onchain);
-        await Run();
-        Assert.Empty(_store.Forwards);
-        _store.Add("b", 900_000, Method.Onchain);
-        await Run();
-        Assert.Equal((Method.Onchain, 990_000L), (Only.Method, Only.AmountSats));
+        var test = new EngineTests { _rules = new(100m) };
+        test._store.Add("small", 500);
+        Assert.Null((await test.Run()).Problem);
+        test._rules = new(100m, Now: true);
+        Assert.Contains("too little to convert", (await test.Run()).Problem);
+
+        // A wallet that was added after the settings were saved.
+        test = new EngineTests();
+        test._store.Add("a", 50_000);
+        test._payouts.Wallets.Clear();
+        test._payouts.New.Add(Method.Lightning);
+        Assert.Contains("Save the settings again", (await test.Run()).Problem);
     }
 
     [Fact]
@@ -407,9 +407,11 @@ public class EngineTests
     }
 
     [Fact]
-    public async Task Onchain_only_from_950_euros_one_at_a_time_and_with_its_transaction()
+    public async Task Onchain_one_at_a_time_and_with_its_transaction()
     {
         OnlyOnchain();
+        // As much as Bringin asks for.
+        _bringin.OnchainMinimum = 950;
         _store.Add("a", 900_000, Method.Onchain);
         await Run();
         Assert.Empty(_store.Forwards);
@@ -566,6 +568,14 @@ public class EngineTests
         var report = await Run();
         Assert.Contains("Something went wrong", report.Problem);
         Assert.Equal(50_000 * 99 / 100, Assert.Single(_payouts.All).Sats);
+        // And the other way round.
+        var test = new EngineTests();
+        test._payouts.Wallets[Method.Onchain] = 100_000_000;
+        test._payouts.Broken = Method.Lightning;
+        test._store.Add("a", 50_000);
+        test._store.Add("b", 1_000_000, Method.Onchain);
+        await test.Run();
+        Assert.Equal(990_000, Assert.Single(test._payouts.All).Sats);
     }
 
     [Fact]

@@ -210,19 +210,13 @@ def use(p, server):
     until("the page says so", lambda: "Completed" in text())
     check(True, "the page says that the euros are there")
 
-    # What comes in onchain leaves onchain, from 950 euros.
-    invoice, destination = order(store, 0.005, "BTC-CHAIN")
-    bitcoin("sendtoaddress", destination, 0.005)
-    mine(2)
-    settled(store, invoice)
-    time.sleep(75)
-    check("0.00500000 BTC" in text() and len(bringin.state["deposits"]) == 1, "500 euros that came in onchain wait")
-    invoice, destination = order(store, 0.02, "BTC-CHAIN")
-    bitcoin("sendtoaddress", destination, 0.02)
+    # What comes in onchain leaves onchain, also a small amount.
+    invoice, destination = order(store, 0.0005, "BTC-CHAIN")
+    bitcoin("sendtoaddress", destination, 0.0005)
     mine(2)
     settled(store, invoice)
     sent = until("the onchain transfer leaves", lambda: [d for d in deposits("onchain") if d["txid"]], 420)
-    check(sent[0]["amountSats"] == 2_475_000, f"with 2,000 more all of it goes onchain: {sent}")
+    check(sent[0]["amountSats"] == 49_500 and len(deposits("lightning")) == 1, f"50 euros that came in onchain leave onchain: {sent}")
     mine(2)
     until("onchain becomes euros", lambda: text().count("Completed") >= 2, 240)
     check(True, "the page says so for onchain too")
@@ -265,10 +259,8 @@ def use(p, server):
     here = f"{SERVER}/plugins/{store}/Bringin"
     page.goto(here)
     page.fill("#Form_ApiKey", bringin.KEY)
-    check("Connected." in submit(save) and page.is_checked("#Form_Enabled") and page.input_value("#Form_Threshold") == "950",
-          "with an onchain wallet only it starts at 950 euros")
-    page.fill("#Form_Threshold", "2")
-    check("Onchain starts at €950." in submit(save), "and takes no less")
+    check("Connected." in submit(save) and page.is_checked("#Form_Enabled") and page.input_value("#Form_Threshold") == "2",
+          "a store with an onchain wallet only is on from 2 euros too")
     show("7-only-onchain")
     server.terminate()
 
