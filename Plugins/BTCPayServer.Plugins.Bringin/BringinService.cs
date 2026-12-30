@@ -1,506 +1,379 @@
-﻿#nullable enable
+#nullable enable
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
-using System.Globalization;
+using System.Data.Common;
 using System.Linq;
-using System.Net;
 using System.Net.Http;
-using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using AsyncKeyedLock;
+using BTCPayServer.Abstractions.Models;
+using BTCPayServer.Client;
 using BTCPayServer.Client.Models;
 using BTCPayServer.Data;
-using BTCPayServer.Data.Payouts.LightningLike;
 using BTCPayServer.Events;
 using BTCPayServer.HostedServices;
-using BTCPayServer.Lightning;
 using BTCPayServer.Payments;
-using BTCPayServer.Payouts;
-using BTCPayServer.Services;
+using BTCPayServer.Plugins.Bringin.Core;
+using BTCPayServer.Services.Invoices;
 using BTCPayServer.Services.Stores;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using NBitcoin;
-using Newtonsoft.Json.Linq;
-using Org.BouncyCastle.Bcpg.OpenPgp;
-using MarkPayoutRequest = BTCPayServer.HostedServices.MarkPayoutRequest;
-using PayoutData = BTCPayServer.Data.PayoutData;
+using Npgsql;
 
 namespace BTCPayServer.Plugins.Bringin;
 
-public static class StringExtensions
-{
-
-    public static string ToHumanReadable(this string str)
-    {
-        if(string.IsNullOrEmpty(str))
-            return string.Empty;
-        return  string.Join(' ', str.Split('_', '-').Select(part => 
-            CultureInfo.CurrentCulture.TextInfo.ToTitleCase(part.ToLower(CultureInfo.CurrentCulture))));
-    }
-}
+/// <summary>
+/// Notes every settled payment of a connected store and turns it into euros at Bringin. The money goes from
+/// the store's wallet through BTCPay's payouts; this service only decides what is sent and when.
+/// </summary>
 public class BringinService : EventHostedServiceBase
 {
-    private readonly ILogger<BringinService> _logger;
-    private readonly StoreRepository _storeRepository;
-    private readonly PullPaymentHostedService _pullPaymentHostedService;
-    private readonly BTCPayNetworkJsonSerializerSettings _btcPayNetworkJsonSerializerSettings;
-    private readonly IHttpClientFactory _httpClientFactory;
-    private readonly BTCPayNetworkProvider _btcPayNetworkProvider;
-    private ConcurrentDictionary<string, BringinStoreSettings> _settings;
-    private readonly AsyncKeyedLocker<string> _storeLocker = new();
+    private static readonly TimeSpan Round = TimeSpan.FromMinutes(1);
+    /// <summary>Payments that settled while the server was off are found again up to this age of the invoice.</summary>
+    private static readonly TimeSpan CatchUp = TimeSpan.FromDays(7);
 
-    public BringinService(EventAggregator eventAggregator, 
-        ILogger<BringinService> logger,
-        StoreRepository storeRepository,
-        PullPaymentHostedService pullPaymentHostedService,
-        BTCPayNetworkJsonSerializerSettings btcPayNetworkJsonSerializerSettings,
-        IHttpClientFactory httpClientFactory, BTCPayNetworkProvider btcPayNetworkProvider) : base(eventAggregator, logger)
+    private readonly StoreRepository _stores;
+    private readonly InvoiceRepository _invoices;
+    private readonly IHttpClientFactory _http;
+    private readonly BtcPayPayouts _payouts;
+    private readonly ILogger<BringinService> _logger;
+    private readonly IDataProtector _protector;
+    private readonly ForwardStore _forwards;
+    private readonly ForwardEngine _engine;
+    private readonly AsyncKeyedLocker<string> _locks = new();
+    private readonly ConcurrentDictionary<string, BringinSettings> _connected = new();
+    private readonly ConcurrentDictionary<string, StoreReport> _reports = new();
+    private readonly ConcurrentDictionary<string, bool> _queued = new();
+    private Task _rounds = Task.CompletedTask;
+    private volatile bool _isLoaded;
+
+    public BringinService(EventAggregator events, ILogger<BringinService> logger, StoreRepository stores,
+        InvoiceRepository invoices, IHttpClientFactory http, BtcPayPayouts payouts, IDataProtectionProvider protection, IOptions<DatabaseOptions> database) : base(events, logger)
     {
+        _stores = stores;
+        _invoices = invoices;
+        _http = http;
+        _payouts = payouts;
         _logger = logger;
-        _storeRepository = storeRepository;
-        _pullPaymentHostedService = pullPaymentHostedService;
-        _btcPayNetworkJsonSerializerSettings = btcPayNetworkJsonSerializerSettings;
-        _httpClientFactory = httpClientFactory;
-        _btcPayNetworkProvider = btcPayNetworkProvider;
+        _protector = protection.CreateProtector("BTCPayServer.Plugins.Bringin.ApiKey");
+        _forwards = new ForwardStore(async () =>
+        {
+            DbConnection connection = new NpgsqlConnection(database.Value.ConnectionString);
+            await connection.OpenAsync();
+            return connection;
+        });
+        _engine = new ForwardEngine(_forwards, payouts, log: e => logger.LogError(e, "Bringin: a step failed"));
     }
 
     protected override void SubscribeToEvents()
     {
-        base.SubscribeToEvents();
-        Subscribe<StoreEvent.Removed>();
         Subscribe<InvoiceEvent>();
         Subscribe<PayoutEvent>();
+        Subscribe<StoreEvent.Removed>();
     }
 
     public override async Task StartAsync(CancellationToken cancellationToken)
     {
-        _settings = new ConcurrentDictionary<string, BringinStoreSettings>(
-            await _storeRepository.GetSettingsAsync<BringinStoreSettings>(BringinStoreSettings.BringinSettings));
-        await CheckPendingPayouts();
-        _ = PeriodicallyCheckEditModes();
         await base.StartAsync(cancellationToken);
+        _rounds = RunRounds();
     }
 
-
-    private async Task PeriodicallyCheckEditModes()
+    public override async Task StopAsync(CancellationToken cancellationToken)
     {
-        while (!CancellationToken.IsCancellationRequested)
+        await base.StopAsync(cancellationToken);
+        try { await _rounds; } catch (OperationCanceledException) { }
+    }
+
+    private async Task RunRounds()
+    {
+        using var timer = new PeriodicTimer(Round);
+        var caughtUp = DateTimeOffset.MinValue;
+        do
         {
-            foreach (var (storeId, (disposable, _, expiry)) in _editModes)
+            try
             {
-                if (expiry < DateTimeOffset.Now)
+                // Not at the start of the server: a database that is slow for a moment must not stop the plugin.
+                if (!_isLoaded)
                 {
-                    await CancelEdit(storeId);
+                    await _forwards.CreateTables();
+                    foreach (var (storeId, settings) in await _stores.GetSettingsAsync<BringinSettings>(BringinSettings.Name))
+                        if (settings is not null)
+                            _connected.TryAdd(storeId, settings);
+                    _isLoaded = true;
                 }
+                // At the start, and every hour in case an event was missed.
+                var catchUp = DateTimeOffset.UtcNow - caughtUp > TimeSpan.FromHours(1);
+                if (catchUp)
+                    foreach (var storeId in _connected.Keys)
+                        await Guard(storeId, () => FindMissedPayments(storeId));
+                await Parallel.ForEachAsync(_connected.Keys, new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = CancellationToken },
+                    async (storeId, _) => await Run(storeId));
+                if (catchUp)
+                    caughtUp = DateTimeOffset.UtcNow;
             }
-
-            await Task.Delay(TimeSpan.FromSeconds(10));
-        }
-    }
-
-
-    private async Task HandleStoreAction(string storeId, Func<BringinStoreSettings, Task> action)
-    {
-        using (await _storeLocker.LockAsync(storeId))
-        {
-            if (_settings.TryGetValue(storeId, out var bringinStoreSettings))
+            catch (Exception e) when (e is not OperationCanceledException)
             {
-                await action(bringinStoreSettings);
+                _logger.LogError(e, "Bringin: the round failed and is repeated in a minute");
             }
-        }
+        } while (await timer.WaitForNextTickAsync(CancellationToken));
     }
 
+    private async Task Guard(string storeId, Func<Task> action)
+    {
+        try
+        {
+            await action();
+        }
+        catch (OperationCanceledException) when (CancellationToken.IsCancellationRequested) { }
+        catch (Exception e)
+        {
+            _logger.LogError(e, "Bringin: store {StoreId}", storeId);
+        }
+    }
 
     protected override async Task ProcessEvent(object evt, CancellationToken cancellationToken)
     {
-        var storeId = evt switch
+        switch (evt)
         {
-            StoreEvent.Removed storeRemovedEvent => storeRemovedEvent.StoreId,
-            InvoiceEvent invoiceEvent => invoiceEvent.Invoice.StoreId,
-            PayoutEvent payoutEvent => payoutEvent.Payout.StoreDataId,
-            _ => null
-        };
-
-        if (storeId is not null)
-        {
-            _ = HandleStoreAction(storeId, async bringinStoreSettings =>
-            {
-                switch (evt)
-                {
-                    case StoreEvent.Removed storeRemovedEvent:
-                        _settings.TryRemove(storeRemovedEvent.StoreId, out _);
-                        break;
-                    case InvoiceEvent
-                        {
-                            EventCode:
-                            InvoiceEventCode.Completed or InvoiceEventCode.MarkedCompleted
-                        }
-                        invoiceEvent when bringinStoreSettings.Enabled:
-
-                        var pmPayments = invoiceEvent.Invoice.GetPayments("BTC", true)
-                            .GroupBy(payment => payment.PaymentMethodId);
-                        var update = false;
-                        foreach (var pmPayment in pmPayments)
-                        {
-                            var methodId = pmPayment.Key;
-                            if (methodId == PaymentTypes.LNURL.GetPaymentMethodId("BTC"))
-                            {
-                                methodId = PaymentTypes.LN.GetPaymentMethodId("BTC");
-                            }
-                            if (!bringinStoreSettings.MethodSettings.TryGetValue(methodId.ToString(),
-                                    out var methodSettings))
-                            {
-                                continue;
-                            }
-
-                            methodSettings.CurrentBalance +=
-                                pmPayment.Sum(payment => payment.Value);
-                            update = true;
-                        }
-
-                        if (update)
-                        {
-                            await _storeRepository.UpdateSetting(invoiceEvent.Invoice.StoreId,
-                                BringinStoreSettings.BringinSettings, bringinStoreSettings);
-                            await CheckIfNewPayoutsNeeded(invoiceEvent.Invoice.StoreId, bringinStoreSettings);
-                        }
-
-                        break;
-                    case PayoutEvent payoutEvent:
-
-                        if (HandlePayoutState(payoutEvent.Payout))
-                        {
-                            await CheckIfNewPayoutsNeeded(payoutEvent.Payout.StoreDataId, bringinStoreSettings);
-                        }
-
-                        break;
-                }
-            });
-        }
-
-        await base.ProcessEvent(evt, cancellationToken);
-    }
-
-    private async Task<bool> CheckIfNewPayoutsNeeded(string storeId, BringinStoreSettings bringinStoreSetting)
-    {
-        if (!bringinStoreSetting.Enabled)
-            return false;
-        var result = false;
-        // check if there are any payouts that need to be created by looking at the balance and threshold
-        // for onchain, we may also try and cancel a payout if there is a pending balance so that we dont needlessly create multiple transactions
-
-        foreach (var methodSetting in bringinStoreSetting.MethodSettings)
-        {
-            var pmi = PayoutMethodId.TryParse(methodSetting.Key);
-            if (pmi is null)
-            {
-                continue;
-            }
-            var isOnChain = PayoutTypes.CHAIN.GetPayoutMethodId("BTC") == pmi;
-            // if there is a pending payout, try and cancel it if this is onchain as we want to save needless tx fees
-            if (methodSetting.Value.PendingPayouts.Count > 0 && isOnChain)
-            {
-                var cancelResult = await _pullPaymentHostedService.Cancel(
-                    new PullPaymentHostedService.CancelRequest(methodSetting.Value.PendingPayouts.ToArray(),
-                        new[] {storeId}));
-
-                if (cancelResult.Values.Any(value => value == MarkPayoutRequest.PayoutPaidResult.Ok))
-                {
-                    continue;
-                }
-            }
-
-
-            try
-            {
-                
-                var network = _btcPayNetworkProvider.GetNetwork<BTCPayNetwork>("BTC");
-                var bringinClient = bringinStoreSetting.CreateClient(_httpClientFactory,network.NBitcoinNetwork);
-
-                var thresholdAmount = methodSetting.Value.Threshold;
-                if (methodSetting.Value.FiatThreshold)
-                {
-                    var rate = await bringinClient.GetRate();
-                    thresholdAmount = methodSetting.Value.Threshold / rate.BringinPrice;
-                }
-
-                if (methodSetting.Value.CurrentBalance >= thresholdAmount)
-                {
-                    var payoutId = await CreateOrder(storeId, pmi, Money.Coins(methodSetting.Value.CurrentBalance)
-                        , true);
-                    if (payoutId is not null)
-                    {
-                        methodSetting.Value.CurrentBalance -= methodSetting.Value.CurrentBalance;
-                        methodSetting.Value.PendingPayouts.Add(payoutId);
-                        result = true;
-                    }
-                }
-            }
-            catch (Exception e)
-            {
-                _logger.LogError(e, "Could not create payout");
-            }            
-            
-        }
-
-        if (result)
-        {
-            await _storeRepository.UpdateSetting(storeId, BringinStoreSettings.BringinSettings,
-                bringinStoreSetting);
-            _settings.AddOrReplace(storeId, bringinStoreSetting);
-        }
-
-        return result;
-    }
-    
-    public async Task<string?> CreateOrder(string storeId, PayoutMethodId paymentMethodId, Money amountBtc, bool payout)
-    {
-        if (SupportedMethods.All(supportedMethod => supportedMethod.PayoutMethod != paymentMethodId))
-        {
-            throw new NotSupportedException($"{paymentMethodId} Payment method not supported");
-           
-        }
-        var settings = _settings[storeId];
-        
-        var bringinClient = settings.CreateClient(_httpClientFactory, _btcPayNetworkProvider.GetNetwork<BTCPayNetwork>("BTC").NBitcoinNetwork);
-        
-        
-        var host = await Dns.GetHostEntryAsync(Dns.GetHostName(), CancellationToken.None);
-        var ipToUse = host.AddressList
-            .FirstOrDefault(address => address.AddressFamily == AddressFamily.InterNetwork)?.ToString();
-
-        
-        
-        var supportedMethod = SupportedMethods.First(supportedMethod => supportedMethod.PayoutMethod == paymentMethodId);
-        //check if amount is enough
-        if (supportedMethod.FiatMinimumAmount > 0)
-        {
-            
-            var rate = await bringinClient.GetRate();
-            var thresholdAmount = supportedMethod.FiatMinimumAmount  / rate.BringinPrice;
-            if (amountBtc.ToDecimal(MoneyUnit.BTC) <= thresholdAmount)
-            {
-                throw new Exception($"Amount is too low. Minimum amount is {Money.Coins(thresholdAmount)} BTC");
-            }
-         
-        }
-           
-        var request = new BringinClient.CreateOrderRequest()
-        {
-            SourceAmount = amountBtc.Satoshi,
-            IP = ipToUse,
-            PaymentMethod = supportedMethod.bringinMethod
-        };
-        var order = await bringinClient.PlaceOrder(request);
-        var orderMoney = Money.Satoshis(order.Amount);
-
-        if (!payout)
-        {
-            return order.Invoice?? order.DepositAddress;
-        }
-        var network = _btcPayNetworkProvider.GetNetwork<BTCPayNetwork>("BTC");
-        
-        var destination = !string.IsNullOrEmpty(order.Invoice)?  (IClaimDestination) new BoltInvoiceClaimDestination(order.Invoice, BOLT11PaymentRequest.Parse(order.Invoice, network.NBitcoinNetwork)):
-            new AddressClaimDestination(BitcoinAddress.Create(order.DepositAddress, network.NBitcoinNetwork));
-        var claim = await _pullPaymentHostedService.Claim(new ClaimRequest()
-        {
-            PayoutMethodId = paymentMethodId,
-            StoreId = storeId,
-            Destination = destination,
-            ClaimedAmount = orderMoney.ToUnit(MoneyUnit.BTC),
-            PreApprove = true,
-            Metadata = JObject.FromObject(new
-            {
-                Source = "Bringin"
-            })
-        });
-        if (claim.Result != ClaimRequest.ClaimResult.Ok)
-        {
-            throw new Exception($"Could not create payout because {ClaimRequest.GetErrorMessage(claim.Result)}");
-        }
-        return claim?.PayoutData?.Id;
-        
-        
-    }
-
-    public bool IsInEditMode(string storeId)
-    {
-        return _editModes.ContainsKey(storeId);
-    }
-    
-    private async Task CheckPendingPayouts()
-    {
-        var payoutsIdsToCheck = _settings.SelectMany(pair =>
-            pair.Value.MethodSettings.Values.SelectMany(settings => settings.PendingPayouts));
-        var payouts = await _pullPaymentHostedService.GetPayouts(new PullPaymentHostedService.PayoutQuery()
-        {
-            PayoutIds = payoutsIdsToCheck.ToArray()
-        });
-        var storesToUpdate = new HashSet<string>();
-        foreach (var payout in payouts.Where(HandlePayoutState))
-        {
-            storesToUpdate.Add(payout.StoreDataId);
-        }
-
-        foreach (var (storeId, bringinStoreSettings) in _settings)
-        {
-            if (await CheckIfNewPayoutsNeeded(storeId, bringinStoreSettings))
-            {
-                //the method updates so no need to do it again
-                storesToUpdate.Remove(storeId);
-            }
-        }
-
-
-        foreach (var storeId in storesToUpdate)
-        {
-            await _storeRepository.UpdateSetting(storeId, BringinStoreSettings.BringinSettings, _settings[storeId]);
+            case StoreEvent.Removed removed:
+                _connected.TryRemove(removed.StoreId, out _);
+                using (await _locks.LockAsync(removed.StoreId, cancellationToken))
+                    await _forwards.RemoveStore(removed.StoreId);
+                break;
+            case InvoiceEvent { Invoice: { Status: InvoiceStatus.Settled } invoice } when _connected.ContainsKey(invoice.StoreId):
+                if (await NotePayments(invoice))
+                    RunSoon(invoice.StoreId);
+                break;
+            case PayoutEvent { Payout.StoreDataId: { } storeId } when _connected.ContainsKey(storeId):
+                RunSoon(storeId);
+                break;
         }
     }
 
-    private bool HandlePayoutState(PayoutData payout)
+    /// <summary>Settled payments of a settled invoice, once each. Lightning came into the node, the rest into the wallet.</summary>
+    private Task<bool> NotePayments(InvoiceEntity invoice)
     {
-        switch (payout.State)
-        {
-            case PayoutState.Completed:
-                // remove from pending payouts list in a setting
-                return _settings[payout.StoreDataId].MethodSettings[payout.GetPayoutMethodId().ToString()]
-                    .PendingPayouts.Remove(payout.Id);
-            case PayoutState.Cancelled:
-                // remove from pending payouts list in a setting and add to a balance
-                var result = _settings[payout.StoreDataId].MethodSettings[payout.GetPayoutMethodId().ToString()]
-                    .PendingPayouts.Remove(payout.Id);
-                var pmi = payout.GetPayoutMethodId();
-                if (_settings[payout.StoreDataId].MethodSettings
-                    .TryGetValue(pmi.ToString(), out var methodSettings))
-                {
-                    methodSettings.CurrentBalance += payout.Amount ?? payout.OriginalAmount;
-                    result = true;
-                }
-
-                return result;
-        }
-
-        return false;
+        if (!_connected.TryGetValue(invoice.StoreId, out var settings))
+            return Task.FromResult(false);
+        var onchain = PaymentTypes.CHAIN.GetPaymentMethodId("BTC");
+        var lightning = new[] { PaymentTypes.LN.GetPaymentMethodId("BTC"), PaymentTypes.LNURL.GetPaymentMethodId("BTC") };
+        var credits = invoice.GetPayments("BTC", true)
+            .Where(p => p.Status == PaymentStatus.Settled)
+            .Select(p => (Payment: p, Method: p.PaymentMethodId == onchain ? Method.Onchain
+                : lightning.Contains(p.PaymentMethodId) ? Method.Lightning : null))
+            .Where(p => p.Method is not null &&
+                        p.Payment.ReceivedTime >= settings.EnabledSince)
+            .Select(p => new Credit(p.Payment.Id, invoice.Id, p.Method!, Money.Coins(p.Payment.Value).Satoshi, p.Payment.ReceivedTime))
+            .Where(c => c.AmountSats > 0)
+            .ToList();
+        return credits.Count == 0 ? Task.FromResult(false) : _forwards.AddCredits(invoice.StoreId, credits);
     }
 
-
-    public async Task<BringinStoreSettings?> Get(string storeId)
+    private async Task FindMissedPayments(string storeId)
     {
-        return _settings.TryGetValue(storeId, out var bringinStoreSettings) ? bringinStoreSettings : null;
-    }
-
-    public record SupportedMethodOptions(PayoutMethodId PayoutMethod, bool FiatMinimum, decimal FiatMinimumAmount, string bringinMethod);
-
-    public static readonly SupportedMethodOptions[] SupportedMethods = new[]
-    {
-        new SupportedMethodOptions(PayoutTypes.LN.GetPayoutMethodId("BTC"), true, 22, "LIGHTNING"),
-        new SupportedMethodOptions(PayoutTypes.CHAIN.GetPayoutMethodId("BTC"), true, 22, "ON_CHAIN"),
-    };
-
-    private ConcurrentDictionary<string, (IDisposable, BringinStoreSettings, DateTimeOffset Expiry)> _editModes = new();
-
-    public async Task<BringinStoreSettings> Update(string storeId)
-    {
-        var isNew = false;
-        var result = _editModes.GetOrAdd(storeId, (s) =>
-        {
-            var storeLock = _storeLocker.Lock(s);
-            var result = (_settings.TryGetValue(s, out var bringinStoreSettings)
-                ? JObject.FromObject(bringinStoreSettings).ToObject<BringinStoreSettings>()
-                : new BringinStoreSettings())!;
-
-            // add or remove any missing methods in result
-            foreach (var supportedMethod in SupportedMethods)
-            {
-                if (!result.MethodSettings.ContainsKey(supportedMethod.PayoutMethod.ToString()))
-                {
-                    result.MethodSettings.Add(supportedMethod.PayoutMethod.ToString(),
-                        new BringinStoreSettings.PaymentMethodSettings()
-                        {
-                            FiatThreshold = supportedMethod.FiatMinimum,
-                            Threshold = supportedMethod.FiatMinimum ? supportedMethod.FiatMinimumAmount : 0.1m
-                        });
-                }
-            }
-
-            result.MethodSettings = result.MethodSettings.Where(pair =>
-                    SupportedMethods.Any(supportedMethod => supportedMethod.PayoutMethod.ToString() == pair.Key))
-                .ToDictionary(pair => pair.Key, pair => pair.Value);
-            isNew = true;
-            return (storeLock, result, DateTimeOffset.Now.AddMinutes(5));
-        });
-        result.Expiry = DateTimeOffset.Now.AddMinutes(5);
-        if (_storeLocker.IsInUse(storeId))
-        {
-            if (isNew)
-                EditModeChanged?.Invoke(this, (storeId, true));
-            return result.Item2;
-        }
-
-        _editModes.Remove(storeId, out _);
-        return await Update(storeId);
-    }
-
-    public EventHandler<(string storeId, bool editMode)> EditModeChanged;
-
-    public async Task Update(string storeId, BringinStoreSettings bringinStoreSettings)
-    {
-        if (!_editModes.Remove(storeId, out var editModeLock))
+        if (!_connected.TryGetValue(storeId, out var settings) || settings.EnabledSince is null)
             return;
-        editModeLock.Item1.Dispose();
-
-        await _storeRepository.UpdateSetting(storeId, BringinStoreSettings.BringinSettings, bringinStoreSettings);
-        _settings.AddOrReplace(storeId, bringinStoreSettings);
-
-        EditModeChanged?.Invoke(this, (storeId, false));
-    }
-
-    public async Task<bool> CancelEdit(string storeId)
-    {
-        if (!_editModes.Remove(storeId, out var editModeLock))
-            return false;
-        editModeLock.Item1.Dispose();
-        EditModeChanged?.Invoke(this, (storeId, false));
-        return true;
-    }
-
-    public class BringinStoreSettings
-    {
-        public const string BringinSettings = "BringinSettings";
-        public bool Enabled { get; set; } = true;
-        public string ApiKey { get; set; }
-        public string Code { get; set; } = Guid.NewGuid().ToString();
-        public Dictionary<string, PaymentMethodSettings> MethodSettings { get; set; } = new();
-
-        public class PaymentMethodSettings
+        const int page = 200;
+        var since = DateTimeOffset.UtcNow - CatchUp;
+        for (var skip = 0;; skip += page)
         {
-            public decimal Threshold { get; set; }
-            public bool FiatThreshold { get; set; }
-            public decimal PercentageToForward { get; set; } = 99;
-            public decimal CurrentBalance { get; set; } = 0m;
-            public List<string> PendingPayouts { get; set; } = new();
-        }
-
-        public BringinClient CreateClient(IHttpClientFactory httpClientFactory, Network network)
-        {
-            var httpClient = BringinClient.CreateClient(network, httpClientFactory, ApiKey);
-            return new BringinClient(ApiKey, httpClient);
-        }
-    }
-
-    public async Task ResetBalance(string storeId, PaymentMethodId pmi)
-    {
-        await HandleStoreAction(storeId, async bringinStoreSettings =>
-        {
-            if (bringinStoreSettings.MethodSettings.TryGetValue(pmi.ToString(), out var methodSettings) && methodSettings.CurrentBalance > 0)
+            var invoices = await _invoices.GetInvoices(new InvoiceQuery
             {
-                methodSettings.CurrentBalance = 0;
-                await _storeRepository.UpdateSetting(storeId, BringinStoreSettings.BringinSettings, bringinStoreSettings);
-                _settings.AddOrReplace(storeId, bringinStoreSettings);
-            }
-        });
+                StoreId = [storeId],
+                Status = [nameof(InvoiceStatus.Settled)],
+                StartDate = since,
+                OrderByDesc = false,
+                Skip = skip,
+                Take = page
+            }, CancellationToken);
+            foreach (var invoice in invoices)
+                await NotePayments(invoice);
+            if (invoices.Length < page)
+                return;
+        }
+    }
+
+    /// <summary>Never waits, so one store cannot hold up the events of the others.</summary>
+    private void RunSoon(string storeId)
+    {
+        if (_queued.TryAdd(storeId, true))
+            _ = Task.Run(() => Run(storeId));
+    }
+
+    private Task Run(string storeId, bool now = false) => Guard(storeId, async () =>
+    {
+        using var held = await _locks.LockAsync(storeId, CancellationToken);
+        _queued.TryRemove(storeId, out _);
+        if (!_connected.TryGetValue(storeId, out var settings))
+            return;
+        var store = await _stores.FindStore(storeId);
+        if (store is null)
+            return;
+        var report = ConfigOf(storeId, store.StoreName, settings, now) is { } config
+            ? await _engine.Run(config, CancellationToken)
+            : StoreReport.Fine with { Problem = "Enter your API key again." };
+        _reports[storeId] = report;
+    });
+
+    private StoreConfig? ConfigOf(string storeId, string name, BringinSettings settings, bool now = false) =>
+        Unprotect(settings) is { } key
+            ? new StoreConfig(storeId, name, CreateApi(key),
+                settings.EnabledSince is { } since ? new(Math.Max(settings.Threshold, BringinController.MinimumThreshold), now, since) : null, settings.WalletId)
+            : null;
+
+    private string? Unprotect(BringinSettings settings)
+    {
+        try
+        {
+            return _protector.Unprotect(settings.ProtectedKey);
+        }
+        catch (CryptographicException)
+        {
+            return null;
+        }
+    }
+
+    private bool IsLive => _payouts.Network.NBitcoinNetwork.ChainName == ChainName.Mainnet;
+
+    private Uri ApiAddress => new(IsLive
+        ? "https://api.bringin.xyz"
+        : "https://dev.bringin.xyz");
+
+    // The code of sign-ups that come from BTCPay Server, for personal and business accounts.
+    public Uri AppAddress => new(IsLive
+        ? "https://app.bringin.xyz/?affiliate=EVILKUKKA"
+        : "https://dev-app.bringin.xyz/?affiliate=EVILKUKKA");
+
+    private BringinApi CreateApi(string key)
+    {
+        var client = _http.CreateClient(BringinPlugin.HttpClient);
+        client.BaseAddress = ApiAddress;
+        client.Timeout = TimeSpan.FromSeconds(30);
+        client.MaxResponseContentBufferSize = 256 * 1024;
+        return new BringinApi(client, key);
+    }
+
+    /* ------------------------------ For the page ------------------------------ */
+
+    public BringinSettings? Get(string storeId) => _connected.TryGetValue(storeId, out var settings) ? settings : null;
+    public StoreReport Report(string storeId) => _reports.TryGetValue(storeId, out var report) ? report : StoreReport.Fine;
+    public Task<IReadOnlyList<Forward>> Recent(string storeId, int count = 20) => _forwards.GetRecent(storeId, count);
+
+    /// <summary>True when the store still has the settings of version 1.x.</summary>
+    public async Task<bool> HasOldConnection(string storeId) =>
+        await _stores.GetSettingAsync<OldSettings>(storeId, BringinSettings.OldName) is { ApiKey.Length: > 0 };
+
+    private class OldSettings
+    {
+        public string? ApiKey { get; set; }
+    }
+
+    /// <summary>Null when it worked, else what is wrong with the key.</summary>
+    public async Task<string?> Connect(string storeId, string key)
+    {
+        // Until then a connection that exists is not known, and would be overwritten.
+        if (!_isLoaded)
+            return "BTCPay Server is starting. Try again in a minute.";
+        key = key.Trim();
+        if (!BringinApi.LooksLikeKey(key, IsLive))
+            return $"Invalid API key. It starts with {(IsLive ? "brg_live_" : "brg_test_")}.";
+        BringinApi.KeyInfo info;
+        try
+        {
+            info = await CreateApi(key).GetKeyInfo(CancellationToken);
+        }
+        catch (BringinApiException e)
+        {
+            return e.Message;
+        }
+        if (!info.OwnWalletsConfirmed || !info.Scopes.Contains("deposits:create") || !info.Scopes.Contains("deposits:read"))
+            return "This key can't convert payments. Create a new one in Bringin.";
+        // Another business: what was ordered, verified and confirmed for the one before says nothing here.
+        if (Get(storeId) is { BusinessId: { } before } && before != info.BusinessId)
+            await Disconnect(storeId);
+        await Change(storeId, settings =>
+        {
+            settings.ProtectedKey = _protector.Protect(key);
+            settings.BusinessId = info.BusinessId;
+            settings.Business = info.Business;
+            settings.KeyName = info.KeyName;
+            settings.KeyExpiresAt = info.ExpiresAt;
+        }, create: true);
+        // The key of version 1 has no use any more. It is not kept.
+        await _stores.UpdateSetting<OldSettings>(storeId, BringinSettings.OldName, null);
+        return null;
+    }
+
+    public async Task Change(string storeId, Action<BringinSettings> change, bool create = false)
+    {
+        using (await _locks.LockAsync(storeId, CancellationToken))
+        {
+            // A copy, so that a save that fails changes nothing.
+            var settings = Get(storeId)?.Copy() ?? (create ? new BringinSettings() : null);
+            if (settings is null)
+                return;
+            change(settings);
+            await _stores.UpdateSetting(storeId, BringinSettings.Name, settings);
+            _connected[storeId] = settings;
+            _reports.TryRemove(storeId, out _);
+        }
+        RunSoon(storeId);
+    }
+
+    /// <summary>
+    /// Forgets the key and stops what has not been paid. The records stay, so a later connection does not
+    /// forward the same payments again.
+    /// </summary>
+    public async Task Disconnect(string storeId)
+    {
+        using (await _locks.LockAsync(storeId, CancellationToken))
+        {
+            // First, while the key is there to ask whether something has arrived.
+            if (Get(storeId) is { } settings)
+                await _engine.Stop(ConfigOf(storeId, "", settings) ?? new StoreConfig(storeId, "", CreateApi("unreadable"), null, null), CancellationToken);
+            await _stores.UpdateSetting<BringinSettings>(storeId, BringinSettings.Name, null);
+            _connected.TryRemove(storeId, out _);
+            _reports.TryRemove(storeId, out _);
+            await _forwards.KeepWaiting(storeId);
+        }
+    }
+
+    public Task ForwardNow(string storeId) => Run(storeId, now: true);
+
+    /// <summary>What is waiting stays in the wallet as Bitcoin.</summary>
+    public async Task ResetBalance(string storeId)
+    {
+        using (await _locks.LockAsync(storeId, CancellationToken))
+            await _forwards.KeepWaiting(storeId);
+        await Run(storeId);
+    }
+
+    /// <summary>Declares the store's hot wallet as the merchant's own and proves it with one signature.</summary>
+    public async Task<string?> VerifyWallet(string storeId)
+    {
+        if (Get(storeId) is not { } settings || Unprotect(settings) is not { } key || await _stores.FindStore(storeId) is not { } store)
+            return "Connect the store first.";
+        var (wallet, problem) = await _payouts.GetHotWallet(store);
+        if (wallet is null)
+            return problem;
+        var api = CreateApi(key);
+        try
+        {
+            var declared = await api.DeclareWallet(wallet.Xpub, wallet.ScriptType, CancellationToken);
+            if (!declared.IsVerified && declared.Proof is { } proof)
+                declared = await api.VerifyWallet(declared.WalletId, WalletProof.Sign(wallet.AccountKey, wallet.ScriptType, settings.BusinessId ?? "",
+                    proof.Address, proof.Message, _payouts.Network.NBitcoinNetwork), CancellationToken);
+            await Change(storeId, s => (s.WalletId, s.WalletDerivation, s.WalletVerified) = (declared.WalletId, wallet.Derivation, declared.IsVerified));
+            return declared.IsVerified ? null : "Your wallet is being verified. Save again in a few minutes.";
+        }
+        catch (Exception e) when (e is BringinApiException or InvalidOperationException)
+        {
+            return e.Message;
+        }
     }
 }

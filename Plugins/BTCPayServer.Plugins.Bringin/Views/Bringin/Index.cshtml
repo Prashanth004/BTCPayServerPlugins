@@ -1,0 +1,76 @@
+@model BringinViewModel
+@{
+    ViewData.SetActivePage("Bringin", "Bringin", "Bringin");
+    var settings = Model.Settings;
+    var problem = Model.Report.Problem ?? (settings?.KeyExpiresAt is { } expires && expires < DateTimeOffset.UtcNow.AddDays(14)
+        ? $"Your API key expires on {expires:d MMMM yyyy}."
+        : null);
+}
+
+<form method="post" asp-action="Save" asp-route-storeId="@Model.StoreId" id="bringin-settings">
+    <div class="sticky-header">
+        <h2 class="mb-0">Bringin Off-ramp</h2>
+        <button type="submit" class="btn btn-primary" permission="@Policies.CanModifyStoreSettings">@(settings is null ? "Connect" : "Save")</button>
+    </div>
+    <partial name="_StatusMessage" />
+    @if (problem is not null)
+    {
+        <div class="alert alert-warning" role="alert">@problem</div>
+    }
+
+    <div class="row">
+        <div class="col-xl-8 col-xxl-constrain">
+            @if (settings is null)
+            {
+                <p>@(Model.HasOldConnection ? "Enter a new API key to keep converting your Bitcoin to euros." : "Automatically convert your Bitcoin to euros.")</p>
+            }
+            <div class="form-group">
+                <label asp-for="Form.ApiKey" class="form-label">API key</label>
+                <input asp-for="Form.ApiKey" type="password" autocomplete="off" class="form-control"
+                       placeholder="@(settings is null ? "" : $"Connected to {settings.Business}")" />
+                <span asp-validation-for="Form.ApiKey" class="text-danger"></span>
+                @if (settings is null)
+                {
+                    <div class="form-text">You can get one <a href="@Model.AppAddress" target="_blank" rel="noreferrer noopener">here</a>, under Integrations.</div>
+                    <div class="form-text">
+                        Connecting switches it on. It also sends the other approved payouts of this store automatically.
+                        <span data-bs-toggle="tooltip" title="@BringinViewModel.SharedKey"><vc:icon symbol="info" /></span>
+                    </div>
+                }
+            </div>
+            @if (settings is not null)
+            {
+                <div class="form-group">
+                    <div class="d-flex align-items-center">
+                        <input asp-for="Form.Enabled" type="checkbox" class="btcpay-toggle me-3" />
+                        <label asp-for="Form.Enabled" class="form-label mb-0 me-1">Enabled</label>
+                        <span data-bs-toggle="tooltip" title="@BringinViewModel.SharedKey"><vc:icon symbol="info" /></span>
+                    </div>
+                    <div class="form-text">Also sends the other approved payouts of this store automatically.</div>
+                </div>
+                <div class="form-group">
+                    <label asp-for="Form.Threshold" class="form-label">Threshold</label>
+                    @if (Model.HasLightning && Model.HasHotWallet)
+                    {
+                        <span data-bs-toggle="tooltip" title="Counted for each wallet. Each wallet sends only what it received."><vc:icon symbol="info" /></span>
+                    }
+                    <div class="input-group" style="max-width:14rem">
+                        <input asp-for="Form.Threshold" type="number" min="@BringinController.MinimumThreshold" step="any" class="form-control" />
+                        <span class="input-group-text">EUR</span>
+                    </div>
+                    <span asp-validation-for="Form.Threshold" class="text-danger"></span>
+                    <div class="form-text">Converts once this is reached, from €@BringinController.MinimumThreshold.</div>
+                </div>
+                <button type="submit" form="bringin-disconnect" class="btn btn-link text-danger p-0 mb-3" permission="@Policies.CanModifyStoreSettings">Disconnect</button>
+            }
+        </div>
+    </div>
+</form>
+
+@if (settings is not null)
+{
+    <form method="post" asp-action="Disconnect" asp-route-storeId="@Model.StoreId" id="bringin-disconnect"></form>
+    <partial name="Bringin/Pending" model="(Model.StoreId, Model.Report.WaitingSats)" />
+    <h3 class="mt-5 mb-3">Transactions</h3>
+    <partial name="Bringin/Forwards" model="Model.Forwards" />
+}

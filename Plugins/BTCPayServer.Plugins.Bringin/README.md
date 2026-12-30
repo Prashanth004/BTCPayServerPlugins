@@ -1,19 +1,34 @@
-# Bringin Euro offramp plugin
+# Bringin Off-ramp
 
-Allows you to automatically forward received funds to Bringin, a Euro offramp provider.
+Automatically converts the Bitcoin your store receives to euros on your Bringin account, personal or business.
 
-## Usage
+## Set up
 
-1. Install the plugin from the BTCPay Server > Settings > Plugin > Available Plugins, and restart
-2. In the dashboard, or the side navigation, click on "Bringin" tostart configuring the plugin
-3. You will need an API key, click on the onboarding link to start getting your account set up.
-4. Once your account is set up, click on Integrations on the Bringin dashboard and get the API Key under BTCPay Server
-5. Paste the API Key in the BTCPay Server plugin configuration, and new options should appear to configure the plugin
-6. You can configure the available payment method options supported by Bringin, such as Lightning and On-chain.
-7. Click Save
-8. Make sure to configure payout processors so that payments to Bringin are automatically created.
+1. Install the plugin (BTCPay Server 2.5.0 or newer) and restart.
+2. In Bringin, open **Integrations**, **BTCPay Server**, press **Enable** and copy the key.
+3. In your store, open **Bringin** and paste the key. That switches it on.
 
-## Flow
-When an invoice on your store is paid and settled, every payment is counted per payment type (lightning, on-chain coming soon), relative to the "percentage" configured (set to 0 to not enable this payment).
-Once the threshold is reached, an order is created on Bringin, and a payout paying this order is created. A payout processor then picks this payout and sends it to Bringin. Once the payment settles, the funds are automatically converted to Euro and the balance is reflected in your Bringin account and the BTCPay Server Bringin widget.
+## How it works
 
+- **Threshold:** once this much has come in, it is converted. It starts at €2 and counts for
+  each wallet.
+- **Lightning or onchain:** each wallet sends only what it received. Lightning payments go over Lightning, onchain
+  payments onchain. A single Lightning payment above €950 stays in your wallet.
+- **Fees:** 1% stays in your wallet for network fees. A small onchain transfer costs more than that. The rest of the fee
+  comes from what else is in the wallet, or from the transfer itself. A higher threshold means fewer transfers.
+- **Automatic payouts:** each transfer is a normal payout, which you see under **Payouts**. Connecting turns on automatic
+  payouts, so other approved payouts of the store are sent too. They stay on when you disconnect.
+
+## Good to know
+
+- Use your own Lightning node and a hot wallet (Native SegWit or legacy, one key). A node that several businesses share,
+  or a service that holds your Bitcoin, does not work.
+- If the store has a hot wallet, its public key is shared with Bringin and it signs one message, to show that the wallet
+  is yours. With the public key Bringin can see the balance and payments of that wallet, but not spend from it.
+- Payments from before you enabled it stay in your wallet. Refunds are not taken into account.
+- If you change the wallet of the store, save the settings again. What is waiting is then sent from the new wallet.
+- If a transfer fails, the Bitcoin stays in your wallet and is tried again.
+
+## Coming from version 1
+
+Connect the store with a new API key. Until then payments stay in your wallet as Bitcoin.

@@ -1,0 +1,28 @@
+@using BTCPayServer.Abstractions.Contracts
+@inject IScopeProvider ScopeProvider
+@inject BringinService Bringin
+@{
+    var storeId = ScopeProvider.GetCurrentStoreId();
+    if (string.IsNullOrEmpty(storeId) || Bringin.Get(storeId) is not { } settings)
+    {
+        return;
+    }
+    var report = Bringin.Report(storeId);
+}
+<div class="widget" permission="@Policies.CanViewStoreSettings">
+    <header>
+        <h3>
+            Bringin Off-ramp
+            <span class="btcpay-status btcpay-status--@(settings.EnabledSince is null ? "disabled" : report.Problem is null ? "enabled" : "pending")"></span>
+        </h3>
+        <a asp-controller="Bringin" asp-action="Index" asp-route-storeId="@storeId">Edit</a>
+    </header>
+    @if (report.Problem is not null)
+    {
+        <div class="alert alert-warning" role="alert">@report.Problem</div>
+    }
+    <partial name="Bringin/Pending" model="(storeId, report.WaitingSats)" />
+    <div class="mt-4">
+        <partial name="Bringin/Forwards" model="await Bringin.Recent(storeId, 5)" />
+    </div>
+</div>

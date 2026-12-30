@@ -1,0 +1,81 @@
+name: Bringin plugin
+
+on:
+  pull_request:
+    paths:
+      - "Plugins/BTCPayServer.Plugins.Bringin/**"
+      - "BTCPayServer.Plugins.Bringin.Tests/**"
+      - "submodules/btcpayserver"
+      - ".github/workflows/bringin.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:18.1
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: git submodule update --init --depth 1 submodules/btcpayserver
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet test BTCPayServer.Plugins.Bringin.Tests -c Release -m:1 -p:StaticWebAssetsEnabled=false
+        env:
+          TESTS_POSTGRES: User ID=postgres;Host=127.0.0.1;Port=5432;Database=postgres
+      # A file for Server settings, Plugins, Upload plugin on a test server.
+      - run: |
+          dotnet publish Plugins/BTCPayServer.Plugins.Bringin -c Release -m:1 -o build
+          dotnet run --project submodules/btcpayserver/BTCPayServer.PluginPacker -c Release -- build BTCPayServer.Plugins.Bringin package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BTCPayServer.Plugins.Bringin
+          path: package/**/*.btcpay
+
+  # The file that was just built, on a real BTCPay Server with regtest coins. Only Bringin is a stand-in.
+  live:
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: git submodule update --init --depth 1 submodules/btcpayserver
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/download-artifact@v4
+        with:
+          name: BTCPayServer.Plugins.Bringin
+          path: package
+      # Its ports are among those the machine hands out itself.
+      - run: sudo sysctl net.ipv4.ip_local_port_range="45000 60999"
+      - run: docker compose -f submodules/btcpayserver/BTCPayServer.Tests/docker-compose.yml up -d postgres bitcoind nbxplorer merchant_lnd customer_lnd
+      - run: dotnet publish submodules/btcpayserver/BTCPayServer -c Release -m:1 -o "$RUNNER_TEMP/server"
+      - run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install playwright==1.55.0
+      # The plugin asks dev.bringin.xyz on every network but mainnet. On this machine that is the stand-in.
+      - run: |
+          mkdir "$RUNNER_TEMP/live"
+          cd "$RUNNER_TEMP/live"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -keyout key.pem -out cert.pem -subj "/CN=dev.bringin.xyz" -addext "subjectAltName=DNS:dev.bringin.xyz"
+          sudo cp cert.pem /usr/local/share/ca-certificates/bringin-stand-in.crt
+          sudo update-ca-certificates
+          echo "127.0.0.1 dev.bringin.xyz" | sudo tee -a /etc/hosts
+          sudo sysctl net.ipv4.ip_unprivileged_port_start=443
+      - run: |
+          "$RUNNER_TEMP/venv/bin/python" -u BTCPayServer.Plugins.Bringin.Tests/live/run.py \
+            "$(find "$PWD/package" -name "*.btcpay")" "$RUNNER_TEMP/server/BTCPayServer.dll" "$RUNNER_TEMP/live"
