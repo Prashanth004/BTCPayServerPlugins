@@ -16,7 +16,7 @@ public static class ForwardPlanner
     /// <summary>The rest stays in the wallet for network fees, as in version 1.</summary>
     private const decimal SentPercent = 99m;
 
-    /// <param name="ThresholdEuros">0: every payment at once.</param>
+    /// <param name="ThresholdEuros">Nothing is sent before this much has come in.</param>
     /// <param name="Now">The merchant asked for it now: the threshold does not count.</param>
     /// <param name="Since">When it was switched on. Earlier payments stay in the wallet.</param>
     public record Rules(decimal ThresholdEuros, bool Now = false, DateTimeOffset? Since = null);

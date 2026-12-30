@@ -223,7 +223,7 @@ public class BringinService : EventHostedServiceBase
     private StoreConfig? ConfigOf(string storeId, string name, BringinSettings settings, bool now = false) =>
         Unprotect(settings) is { } key
             ? new StoreConfig(storeId, name, CreateApi(key),
-                settings.EnabledSince is { } since ? new(settings.Threshold, now, since) : null, settings.UseLightning, settings.WalletId)
+                settings.EnabledSince is { } since ? new(settings.Threshold, now, since) : null, settings.WalletId)
             : null;
 
     private string? Unprotect(BringinSettings settings)
@@ -335,7 +335,7 @@ public class BringinService : EventHostedServiceBase
         {
             // First, while the key is there to ask whether something has arrived.
             if (Get(storeId) is { } settings)
-                await _engine.Stop(ConfigOf(storeId, "", settings) ?? new StoreConfig(storeId, "", CreateApi("unreadable"), null, false, null), CancellationToken);
+                await _engine.Stop(ConfigOf(storeId, "", settings) ?? new StoreConfig(storeId, "", CreateApi("unreadable"), null, null), CancellationToken);
             await _stores.UpdateSetting<BringinSettings>(storeId, BringinSettings.Name, null);
             _connected.TryRemove(storeId, out _);
             _reports.TryRemove(storeId, out _);

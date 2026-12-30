@@ -32,10 +32,7 @@ public record Payout(string Id, PayoutProgress Progress, string? Txid);
 public class WrongDestinationException(string message) : Exception(message);
 
 /// <param name="Rules">Null when it is switched off.</param>
-public record StoreConfig(string StoreId, string StoreName, BringinApi Api, ForwardPlanner.Rules? Rules, bool UseLightning, string? WalletId)
-{
-    public bool Sends(string method) => Rules is not null && (UseLightning || method != Method.Lightning);
-}
+public record StoreConfig(string StoreId, string StoreName, BringinApi Api, ForwardPlanner.Rules? Rules, string? WalletId);
 
 /// <summary>What the merchant should know. A null problem means all is well.</summary>
 public record StoreReport(string? Problem, long WaitingSats)
@@ -169,7 +166,7 @@ public class ForwardEngine(IForwardStore store, IPayouts payouts, Func<DateTimeO
     private async Task Advance(Round round, Forward forward, CancellationToken ct)
     {
         // Each state falls through to the next one as far as it goes now.
-        var isOn = round.Config.Sends(forward.Method);
+        var isOn = round.Config.Rules is not null;
         if (forward.State == ForwardState.Planned)
         {
             if (!isOn)
@@ -456,7 +453,7 @@ public class ForwardEngine(IForwardStore store, IPayouts payouts, Func<DateTimeO
         if (credits.Count == 0)
             return null;
         string? note = null;
-        foreach (var method in new[] { Method.Lightning, Method.Onchain }.Where(config.Sends))
+        foreach (var method in new[] { Method.Lightning, Method.Onchain })
             try
             {
                 if (await payouts.Spendable(config.StoreId, method, ct) is { } funds)
@@ -475,7 +472,7 @@ public class ForwardEngine(IForwardStore store, IPayouts payouts, Func<DateTimeO
         if (Sendable(credits).Count < credits.Count)
             note ??= credits.Any(c => c.Method == Method.Onchain && !spendable.ContainsKey(c.Method))
                 ? "Onchain payments stay in your wallet. Converting them needs a hot wallet."
-                : "Lightning payments stay in your wallet while Lightning is off.";
+                : "Lightning payments stay in your wallet. Converting them needs a Lightning node.";
         credits = Sendable(credits);
         if (credits.Count == 0)
             return note;

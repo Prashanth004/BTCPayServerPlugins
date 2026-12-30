@@ -19,6 +19,7 @@ public class BringinController(BringinService bringin, BtcPayPayouts payouts) : 
 {
     /// <summary>Below this Bringin takes no onchain payment.</summary>
     public const decimal OnchainMinimum = 950;
+    public const decimal LightningMinimum = 2;
 
     private StoreData Store => HttpContext.GetStoreData();
 
@@ -41,8 +42,7 @@ public class BringinController(BringinService bringin, BtcPayPayouts payouts) : 
             {
                 Enabled = settings.EnabledSince is not null,
                 // 950, not 950.0 as it comes back from the saved settings.
-                Threshold = settings.Threshold / 1.0000000000000000000000000000m,
-                UseLightning = settings.UseLightning
+                Threshold = settings.Threshold / 1.0000000000000000000000000000m
             })
         };
     }
@@ -53,7 +53,7 @@ public class BringinController(BringinService bringin, BtcPayPayouts payouts) : 
     {
         var isNew = bringin.Get(storeId) is null;
         var hasLightning = await payouts.HasLightning(Store);
-        if (!isNew && form.Threshold < OnchainMinimum && !(hasLightning && form.UseLightning))
+        if (!isNew && form.Threshold < OnchainMinimum && !hasLightning)
             ModelState.AddModelError("Form.Threshold", $"Onchain starts at €{OnchainMinimum}.");
         if (!ModelState.IsValid)
             return View(nameof(Index), await Load(storeId, form));
@@ -64,29 +64,26 @@ public class BringinController(BringinService bringin, BtcPayPayouts payouts) : 
                 ModelState.AddModelError("Form.ApiKey", wrong);
                 return View(nameof(Index), await Load(storeId, isNew ? null : form));
             }
-            if (isNew)
-                return Back(storeId, null, "Connected.");
         }
         await bringin.Change(storeId, settings =>
         {
             // Only what arrives from now on: earlier payments were not meant for this.
             settings.EnabledSince = form.Enabled ? settings.EnabledSince ?? DateTimeOffset.UtcNow : null;
-            settings.Threshold = form.Threshold;
-            settings.UseLightning = form.UseLightning;
+            settings.Threshold = !isNew ? form.Threshold : hasLightning ? LightningMinimum : OnchainMinimum;
         });
+        var done = isNew ? "Connected." : "Saved.";
         if (!form.Enabled)
-            return Back(storeId, null, "Saved.");
-        var usesLightning = hasLightning && form.UseLightning;
-        if (!usesLightning && !payouts.HasHotWallet(Store))
+            return Back(storeId, null, done);
+        if (!hasLightning && !payouts.HasHotWallet(Store))
             return Back(storeId, "Add a Lightning node or a hot wallet to convert payments.", "");
-        if (usesLightning)
+        if (hasLightning)
             await payouts.SetUpSending(storeId, Method.Lightning);
         if (!payouts.HasHotWallet(Store))
-            return Back(storeId, null, "Saved.");
+            return Back(storeId, null, done);
         var problem = payouts.NeedsVerification(Store, bringin.Get(storeId)!) ? await bringin.VerifyWallet(storeId) : null;
         if (problem is null)
             await payouts.SetUpSending(storeId, Method.Onchain);
-        return Back(storeId, problem, "Saved.");
+        return Back(storeId, problem, done);
     }
 
     [HttpPost("convert")]
@@ -124,9 +121,8 @@ public class BringinForm
 {
     public string? ApiKey { get; set; }
     public bool Enabled { get; set; } = true;
-    [Range(0, 1_000_000, ErrorMessage = "Enter an amount from 0 to 1,000,000.")]
-    public decimal Threshold { get; set; }
-    public bool UseLightning { get; set; } = true;
+    [Range((double)BringinController.LightningMinimum, 1_000_000, ErrorMessage = "Enter an amount from {1} to 1,000,000.")]
+    public decimal Threshold { get; set; } = BringinController.LightningMinimum;
 }
 
 public class BringinViewModel
@@ -142,6 +138,8 @@ public class BringinViewModel
 
     public static string Btc(long sats) =>
         (sats / 100_000_000m).ToString("0.00000000", System.Globalization.CultureInfo.InvariantCulture) + " BTC";
+
+    public const string SharedKey = "If this store has a hot wallet, its public key is shared with Bringin and signs one message, to show that the wallet is yours.";
 
     /// <summary>Where the money is, in words.</summary>
     public static string StatusOf(Forward forward) => (forward.State, forward.DepositStatus) switch

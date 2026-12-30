@@ -20,9 +20,8 @@ public class BringinSettings
 
     /// <summary>On since then; payments from before stay in the wallet. Null: off.</summary>
     public DateTimeOffset? EnabledSince { get; set; }
-    /// <summary>Euros. 0: every payment.</summary>
+    /// <summary>Euros.</summary>
     public decimal Threshold { get; set; }
-    public bool UseLightning { get; set; } = true;
 
     /// <summary>The onchain wallet Bringin knows as the merchant's own.</summary>
     public string? WalletId { get; set; }

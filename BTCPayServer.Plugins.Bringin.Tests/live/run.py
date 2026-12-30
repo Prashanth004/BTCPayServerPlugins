@@ -187,15 +187,14 @@ def use(p, server):
     page.fill("#Form_ApiKey", bringin.KEY)
     connected = submit(save)
     check("Connected." in connected and page.get_attribute("#Form_ApiKey", "placeholder") == "Connected to Test Bakery OÜ", "the key connects")
-    page.check("#Form_Enabled")
-    page.fill("#Form_Threshold", "0")
-    check("Saved." in submit(save) and bringin.state["wallets"]["w1"]["verified"], "one save switches it on, the wallet's signature is right")
+    check(page.is_checked("#Form_Enabled") and page.input_value("#Form_Threshold") == "2" and bringin.state["wallets"]["w1"]["verified"],
+          "that switches it on from 2 euros, the wallet's signature is right")
     show("2-settings")
-    page.click("text=More options")
-    page.wait_for_timeout(600)
-    page.hover("label[for=Form_UseLightning] + span")
-    page.wait_for_timeout(400)
-    show("3-more-options")
+    page.evaluate("document.querySelector('#Form_Threshold').min = 0")
+    page.fill("#Form_Threshold", "0")
+    check("Enter an amount from 2" in submit(save), "less than 2 euros is refused")
+    page.goto(here)
+    check("Saved." in submit(save), "and it saves as it is")
 
     # The plugin has the onchain sender look every ten minutes. Once a minute here.
     processor = f"stores/{store}/payout-processors/OnChainAutomatedPayoutSenderFactory"
@@ -239,7 +238,7 @@ def use(p, server):
     check(len(bringin.state["deposits"]) == 3 and len(payouts) == 3, f"nothing is sent twice after the server was killed: {[(x['state'], x['originalAmount'] if 'originalAmount' in x else x.get('amount')) for x in payouts]}")
 
     page.goto(here)
-    check(page.input_value("#Form_Threshold") == "0" and page.is_checked("#Form_Enabled"), "the settings are still there")
+    check(page.input_value("#Form_Threshold") == "2" and page.is_checked("#Form_Enabled"), "the settings are still there")
 
     # A revoked key stops everything, and the page says why.
     bringin.state["revoked"] = True
@@ -255,17 +254,22 @@ def use(p, server):
     page.goto(f"{SERVER}/dashboard/{store}")
     page.goto(f"{SERVER}/stores/{store}")
     show("5-dashboard")
-    # Without Lightning.
     page.goto(here)
-    page.click("text=More options")
-    page.wait_for_timeout(600)
-    page.uncheck("#Form_UseLightning")
-    check("Onchain starts at €950." in submit(save), "without Lightning the threshold starts at 950 euros")
-    show("7-without-lightning")
-    page.fill("#Form_Threshold", "950")
-    check("Saved." in submit(save), "and is saved from there")
-    disconnected = (page.goto(here), page.click("text=More options"), page.wait_for_timeout(600), submit('button[form=bringin-disconnect]'))[-1]
+    disconnected = submit('button[form=bringin-disconnect]')
     check("Disconnected." in disconnected, "disconnects")
+
+    # A store with an onchain wallet only.
+    store = api("POST", "stores", {"name": "Gallery", "defaultCurrency": "EUR"})["id"]
+    api("POST", f"stores/{store}/payment-methods/BTC-CHAIN/wallet/generate",
+        {"savePrivateKeys": True, "wordCount": 12, "scriptPubKeyType": "Segwit"})
+    here = f"{SERVER}/plugins/{store}/Bringin"
+    page.goto(here)
+    page.fill("#Form_ApiKey", bringin.KEY)
+    check("Connected." in submit(save) and page.is_checked("#Form_Enabled") and page.input_value("#Form_Threshold") == "950",
+          "with an onchain wallet only it starts at 950 euros")
+    page.fill("#Form_Threshold", "2")
+    check("Onchain starts at €950." in submit(save), "and takes no less")
+    show("7-only-onchain")
     server.terminate()
 
 

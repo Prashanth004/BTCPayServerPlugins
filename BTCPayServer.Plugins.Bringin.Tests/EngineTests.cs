@@ -11,7 +11,6 @@ public class EngineTests
     private readonly FakeBringin _bringin = new();
     private DateTimeOffset _now = new(2027, 1, 10, 12, 0, 0, TimeSpan.Zero);
     private ForwardPlanner.Rules? _rules = new(0m);
-    private bool _useLightning = true;
 
     public EngineTests()
     {
@@ -23,7 +22,7 @@ public class EngineTests
     {
         _store.Server = _payouts.Server = new CancellationTokenSource();
         return new ForwardEngine(_store, _payouts, () => _now).Run(new StoreConfig("shop", "Web shop",
-            new BringinApi(new HttpClient(_bringin) { BaseAddress = new Uri("https://bringin.test") }, "k"), _rules, _useLightning, "wallet"),
+            new BringinApi(new HttpClient(_bringin) { BaseAddress = new Uri("https://bringin.test") }, "k"), _rules, "wallet"),
             _store.Server.Token);
     }
 
@@ -34,7 +33,7 @@ public class EngineTests
     }
 
     private Task Stop() => new ForwardEngine(_store, _payouts, () => _now).Stop(new StoreConfig("shop", "Web shop",
-        new BringinApi(new HttpClient(_bringin) { BaseAddress = new Uri("https://bringin.test") }, "k"), null, true, null));
+        new BringinApi(new HttpClient(_bringin) { BaseAddress = new Uri("https://bringin.test") }, "k"), null, null));
 
     private void OnlyOnchain()
     {
@@ -338,8 +337,7 @@ public class EngineTests
     [Fact]
     public async Task Without_Lightning_everything_goes_onchain_from_950_euros()
     {
-        _payouts.Wallets[Method.Onchain] = 100_000_000;
-        _useLightning = false;
+        OnlyOnchain();
         _store.Add("a", 100_000, Method.Onchain);
         await Run();
         Assert.Empty(_store.Forwards);
