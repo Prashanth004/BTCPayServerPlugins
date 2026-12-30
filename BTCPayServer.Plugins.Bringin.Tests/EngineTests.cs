@@ -311,6 +311,29 @@ public class EngineTests
     }
 
     [Fact]
+    public async Task The_network_fee_comes_out_of_small_onchain_payments()
+    {
+        _payouts.Fee = 1_000;
+        _payouts.Wallets.Clear();
+        _payouts.Wallets[Method.Onchain] = 2_500;
+        _store.Add("a", 2_500, Method.Onchain);
+        // 1,500 sats would be left, less than Bringin takes. It waits for more.
+        await Run();
+        Assert.Empty(_store.Forwards);
+        _payouts.Wallets[Method.Onchain] = 12_500;
+        _store.Add("b", 10_000, Method.Onchain);
+        await Run();
+        Assert.Equal(11_500, Only.AmountSats);
+        // With enough in the wallet the usual 99% goes.
+        var test = new EngineTests();
+        (test._payouts.Fee, test._payouts.Wallets[Method.Onchain]) = (1_000, 100_000);
+        test._store.Add("a", 2_500, Method.Onchain);
+        await test.Run();
+        Assert.Equal(2_475, test.Only.AmountSats);
+        NothingTwice();
+    }
+
+    [Fact]
     public async Task The_threshold_counts_for_each_wallet()
     {
         _payouts.Wallets[Method.Onchain] = 100_000_000;

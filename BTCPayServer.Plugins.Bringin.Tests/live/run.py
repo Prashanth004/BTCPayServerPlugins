@@ -220,7 +220,8 @@ def use(p, server):
     mine(2)
     settled(store, invoice)
     sent = until("the onchain transfer leaves", lambda: [d for d in deposits("onchain") if d["txid"]], 420)
-    check(sent[0]["amountSats"] == 49_500 and len(deposits("lightning")) == 1, f"50 euros that came in onchain leave onchain: {sent}")
+    # The wallet holds nothing else, so the network fee comes out of it.
+    check(40_000 < sent[0]["amountSats"] < 49_500 and len(deposits("lightning")) == 1, f"50 euros that came in onchain leave onchain: {sent}")
     mine(2)
     until("onchain becomes euros", lambda: text().count("Completed") >= 2, 240)
     check(True, "the page says so for onchain too")

@@ -19,7 +19,8 @@ public static class ForwardPlanner
     public record Rules(decimal ThresholdEuros, bool Now = false, DateTimeOffset? Since = null);
 
     /// <param name="SpendableSats">What the wallet holds and no other transfer needs.</param>
-    public record Wallet(string Method, long SpendableSats);
+    /// <param name="FeeSats">What has to be left of it for the network fee, at most.</param>
+    public record Wallet(string Method, long SpendableSats, long FeeSats = 0);
 
     public record Plan(string Method, IReadOnlyList<Credit> Credits, long AmountSats);
 
@@ -38,7 +39,6 @@ public static class ForwardPlanner
         long Sats(decimal euros) => (long)Math.Floor(euros * 100_000_000m / rate);
         var limits = wallet.Method == Method.Lightning ? options.Lightning : options.Onchain;
         var limit = Math.Min(limits.MaximumSats ?? long.MaxValue, wallet.Method == Method.Lightning ? Sats(LightningMaxEuros) : long.MaxValue);
-        var most = Math.Min(limit, ToSend(wallet.SpendableSats));
 
         var ordered = credits.Where(c => c.Method == wallet.Method).OrderBy(c => c.ReceivedAt).ThenBy(c => c.PaymentId, StringComparer.Ordinal).ToList();
         // Not counted, or the threshold would always be reached.
@@ -54,14 +54,16 @@ public static class ForwardPlanner
         // Oldest first, whole payments only, as many as fit.
         var chosen = new List<Credit>();
         long sum = 0;
-        foreach (var credit in fitting.Where(c => ToSend(sum + c.AmountSats) <= most))
+        foreach (var credit in fitting.Where(c => sum + c.AmountSats <= wallet.SpendableSats && ToSend(sum + c.AmountSats) <= limit))
         {
             chosen.Add(credit);
             sum += credit.AmountSats;
         }
-        return ToSend(sum) < minimum
-            ? new Outcome(null, tooLarge, Lack.Balance)
-            : new Outcome(new Plan(wallet.Method, chosen, ToSend(sum)), tooLarge);
+        // A wallet that holds little else than these payments pays its network fee from them.
+        var amount = Math.Min(ToSend(sum), wallet.SpendableSats - wallet.FeeSats);
+        return amount >= minimum
+            ? new Outcome(new Plan(wallet.Method, chosen, amount), tooLarge)
+            : new Outcome(null, tooLarge, sum == total ? Lack.Payments : Lack.Balance);
     }
 
     private static long ToSend(long sats) => (long)Math.Floor(sats * SentPercent / 100m);

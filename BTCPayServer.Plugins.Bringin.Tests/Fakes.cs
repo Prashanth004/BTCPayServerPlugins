@@ -117,13 +117,15 @@ public class FakePayouts : IPayouts
     /// <summary>This wallet does not answer.</summary>
     public string? Silent;
 
+    /// <summary>Of an onchain transfer.</summary>
+    public long Fee;
     /// <summary>These wallets were added after the last save.</summary>
     public HashSet<string> New = [];
     public Task<bool> NeedsSaving(string storeId, string method, CancellationToken ct) => Task.FromResult(New.Contains(method));
 
-    public Task<long?> Spendable(string storeId, string method, CancellationToken ct) => method == Silent
+    public Task<Funds?> Spendable(string storeId, string method, CancellationToken ct) => method == Silent
         ? throw new TaskCanceledException("No answer")
-        : Task.FromResult<long?>(Wallets.TryGetValue(method, out var sats) ? sats : null);
+        : Task.FromResult(Wallets.TryGetValue(method, out var sats) ? new Funds(sats, method == Method.Onchain ? Fee : 0) : null);
 
     public Task<string?> Create(Forward forward, CancellationToken ct)
     {

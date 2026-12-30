@@ -14,8 +14,8 @@ Automatically converts the Bitcoin your store receives to euros on your Bringin 
   each wallet.
 - **Lightning or onchain:** each wallet sends only what it received. Lightning payments go over Lightning, onchain
   payments onchain. A single Lightning payment above €950 stays in your wallet.
-- **Fees:** 1% stays in your wallet for network fees. The actual fees can be higher, above all for small onchain
-  transfers. A higher threshold means fewer of them.
+- **Fees:** 1% stays in your wallet for network fees. A small onchain transfer costs more than that. The rest of the fee
+  comes from what else is in the wallet, or from the transfer itself. A higher threshold means fewer transfers.
 - **Automatic payouts:** each transfer is a normal payout, which you see under **Payouts**. Connecting turns on automatic
   payouts, so other approved payouts of the store are sent too. They stay on when you disconnect.
 

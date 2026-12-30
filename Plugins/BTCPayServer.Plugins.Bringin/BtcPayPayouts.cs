@@ -40,6 +40,7 @@ public class BtcPayPayouts(
     BTCPayNetworkProvider networks,
     ExplorerClientProvider explorers,
     BTCPayWalletProvider wallets,
+    IFeeProviderFactory fees,
     EventAggregator events) : IPayouts
 {
     /// <summary>In the payout's metadata, to find it again when its id was not saved.</summary>
@@ -50,10 +51,10 @@ public class BtcPayPayouts(
     private static PayoutMethodId PayoutMethodOf(string method) =>
         (method == Method.Lightning ? PayoutTypes.LN : PayoutTypes.CHAIN).GetPayoutMethodId("BTC");
 
-    public async Task<long?> Spendable(string storeId, string method, CancellationToken ct)
+    public async Task<Funds?> Spendable(string storeId, string method, CancellationToken ct)
     {
         var store = await stores.FindStore(storeId);
-        if (store is null || await FindProcessor(storeId, method) is null)
+        if (store is null || await FindProcessor(storeId, method) is not { } processor)
             return null;
         if (method == Method.Onchain)
         {
@@ -63,7 +64,10 @@ public class BtcPayPayouts(
                 settings.WalletDerivation != wallet.AccountDerivation.ToString())
                 return null;
             var coins = await wallets.GetWallet(Network).GetUnspentCoins(wallet.AccountDerivation, true, ct);
-            return coins.Sum(c => c.Value is Money value ? value.Satoshi : 0);
+            // As BTCPay's sender takes it, with room for a rise until it sends. Never more than all coins cost together.
+            var rate = await fees.CreateFeeProvider(Network).GetFeeRateAsync(Math.Max(OnChainAutomatedPayoutProcessor.GetBlob(processor).FeeTargetBlock, 1));
+            var size = 100 + coins.Length * (wallet.AccountDerivation is DirectDerivationStrategy { Segwit: true } ? 68 : 148);
+            return new Funds(coins.Sum(c => c.Value is Money value ? value.Satoshi : 0), rate.GetFee(size).Satoshi * 3 / 2);
         }
         if (!await HasLightning(store) || GetNode(store) is not { } node)
             return null;
@@ -75,11 +79,11 @@ public class BtcPayPayouts(
             var balance = await ((LightningLikePaymentHandler)handlers[LightningId]).CreateLightningClient(node)
                 .GetBalance(patience.Token).WaitAsync(patience.Token);
             if (balance?.OffchainBalance?.Local is { } local)
-                return local.MilliSatoshi / 1000;
+                return new Funds(local.MilliSatoshi / 1000);
         }
         // Not every node tells. Then a payment that it cannot make fails, and is tried again.
         catch (NotSupportedException) { }
-        return long.MaxValue / 1000;
+        return new Funds(long.MaxValue / 1000);
     }
 
     public async Task<bool> NeedsSaving(string storeId, string method, CancellationToken ct)

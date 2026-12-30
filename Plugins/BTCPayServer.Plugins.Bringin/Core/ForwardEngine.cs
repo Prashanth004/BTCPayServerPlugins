@@ -13,7 +13,7 @@ namespace BTCPayServer.Plugins.Bringin.Core;
 public interface IPayouts
 {
     /// <summary>What the wallet for this method can send now in sats, or null when it cannot send by itself.</summary>
-    Task<long?> Spendable(string storeId, string method, CancellationToken ct);
+    Task<Funds?> Spendable(string storeId, string method, CancellationToken ct);
     /// <summary>The store has a wallet for this method that was not there, or was another one, at the last save.</summary>
     Task<bool> NeedsSaving(string storeId, string method, CancellationToken ct);
     /// <summary>
@@ -27,6 +27,8 @@ public interface IPayouts
     Task<bool> TryCancel(Forward forward, CancellationToken ct);
 }
 
+/// <param name="FeeSats">What sending all of it would cost at most.</param>
+public record Funds(long Sats, long FeeSats = 0);
 public enum PayoutProgress { Waiting, InProgress, Paid, Cancelled }
 public record Payout(string Id, PayoutProgress Progress, string? Txid);
 public class WrongDestinationException(string message) : Exception(message);
@@ -442,7 +444,7 @@ public class ForwardEngine(IForwardStore store, IPayouts payouts, Func<DateTimeO
     private async Task<string?> PlanNew(Round round, ForwardPlanner.Rules rules, CancellationToken ct)
     {
         var config = round.Config;
-        var spendable = new Dictionary<string, long>();
+        var spendable = new Dictionary<string, Funds>();
         async Task<List<Credit>> Credits()
         {
             var received = await Received(config, rules);
@@ -484,13 +486,13 @@ public class ForwardEngine(IForwardStore store, IPayouts payouts, Func<DateTimeO
             await Try(round, () => Send(method, funds), ct);
         return note;
 
-        async Task Send(string method, long funds)
+        async Task Send(string method, Funds funds)
         {
             for (var i = 0; i < MaxOpenLightning; i++)
             {
                 var open = (await store.GetOpen(config.StoreId)).Where(f => f.State != ForwardState.Sent && f.Method == method).ToList();
                 var outcome = ForwardPlanner.For(credits, i == 0 ? rules : rules with { ThresholdEuros = 0 }, options,
-                    new ForwardPlanner.Wallet(method, Math.Max(0, funds - open.Sum(f => f.AmountSats))));
+                    new ForwardPlanner.Wallet(method, Math.Max(0, funds.Sats - open.Sum(f => f.AmountSats)), funds.FeeSats));
                 if (outcome.TooLarge > 0)
                     note = $"A payment above €{ForwardPlanner.LightningMaxEuros} stays in your Lightning wallet.";
                 else if (outcome.Lack == ForwardPlanner.Lack.Payments && rules.Now)
