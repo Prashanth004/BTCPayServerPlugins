@@ -1,0 +1,28 @@
+name: Bringin test release
+
+# Publishes the file that a passed run has built and tested, unchanged.
+on:
+  push:
+    tags:
+      - "bringin-*"
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TESTED_RUN: "52766259923"
+    steps:
+      - run: |
+          test "$(gh run view "$TESTED_RUN" --json conclusion --jq .conclusion)" = success
+          gh run download "$TESTED_RUN" -n BTCPayServer.Plugins.Bringin -D package
+          file="$(find package -name '*.btcpay' | head -1)"
+          sha256sum "$file"
+          gh release create "$GITHUB_REF_NAME" "$file" --prerelease --title "Bringin 2.0.0 for BTCPay Server, test version" \
+            --notes "Needs BTCPay Server 2.5.0 or newer. Server settings, Plugins, upload the .btcpay file, restart."
