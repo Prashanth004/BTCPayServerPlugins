@@ -50,7 +50,7 @@ public class BtcPayPayouts(
     private static PayoutMethodId PayoutMethodOf(string method) =>
         (method == Method.Lightning ? PayoutTypes.LN : PayoutTypes.CHAIN).GetPayoutMethodId("BTC");
 
-    public async Task<Funds?> Spendable(string storeId, string method, CancellationToken ct)
+    public async Task<long?> Spendable(string storeId, string method, CancellationToken ct)
     {
         var store = await stores.FindStore(storeId);
         if (store is null || await FindProcessor(storeId, method) is null)
@@ -63,11 +63,10 @@ public class BtcPayPayouts(
                 settings.WalletDerivation != wallet.AccountDerivation.ToString())
                 return null;
             var coins = await wallets.GetWallet(Network).GetUnspentCoins(wallet.AccountDerivation, true, ct);
-            return new Funds(coins.Sum(c => c.Value is Money value ? value.Satoshi : 0));
+            return coins.Sum(c => c.Value is Money value ? value.Satoshi : 0);
         }
         if (!await HasLightning(store) || GetNode(store) is not { } node)
             return null;
-        var isShared = node.IsInternalNode && (await stores.GetStores()).Any(s => s.Id != storeId && GetNode(s) is { IsInternalNode: true });
         // A node that never answers must not hold up the other stores.
         using var patience = CancellationTokenSource.CreateLinkedTokenSource(ct);
         patience.CancelAfter(TimeSpan.FromSeconds(10));
@@ -76,11 +75,11 @@ public class BtcPayPayouts(
             var balance = await ((LightningLikePaymentHandler)handlers[LightningId]).CreateLightningClient(node)
                 .GetBalance(patience.Token).WaitAsync(patience.Token);
             if (balance?.OffchainBalance?.Local is { } local)
-                return new Funds(local.MilliSatoshi / 1000, isShared);
+                return local.MilliSatoshi / 1000;
         }
         // Not every node tells. Then a payment that it cannot make fails, and is tried again.
         catch (NotSupportedException) { }
-        return new Funds(long.MaxValue / 1000, isShared);
+        return long.MaxValue / 1000;
     }
 
     private static readonly PaymentMethodId LightningId = PaymentTypes.LN.GetPaymentMethodId("BTC");

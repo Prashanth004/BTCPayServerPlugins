@@ -298,40 +298,42 @@ public class EngineTests
         Assert.Empty(_payouts.All);
     }
 
-    [Theory]
-    [InlineData(950_000, Method.Lightning)]
-    [InlineData(960_000, Method.Onchain)]
-    public async Task Up_to_950_euros_goes_over_Lightning_and_more_onchain(long toSend, string method)
+    [Fact]
+    public async Task Each_wallet_sends_only_what_came_into_it()
     {
         _payouts.Wallets[Method.Onchain] = 100_000_000;
-        _rules = new(900m);
-        var received = (long)Math.Ceiling(toSend / 0.99m);
-        // Whichever way it came in.
-        _store.Add("a", received / 2, Method.Lightning);
-        _store.Add("b", received - received / 2, Method.Onchain);
+        _rules = new(2m);
+        _store.Add("light", 50_000);
+        _store.Add("chain", 500_000, Method.Onchain);
+        var report = await Run();
+        Assert.Equal((Method.Lightning, 49_500L), (Only.Method, Only.AmountSats));
+        // 500 euros are too little for onchain. They wait, although the node could pay them.
+        Assert.Equal((null, 500_000L), (report.Problem, report.WaitingSats));
+        _store.Add("chain2", 500_000, Method.Onchain);
         await Run();
-        Assert.Equal((method, toSend), (Only.Method, Only.AmountSats));
+        Assert.Equal(new[] { (Method.Lightning, 49_500L), (Method.Onchain, 990_000L) }, _store.Forwards.Select(f => (f.Method, f.AmountSats)));
         NothingTwice();
     }
 
     [Fact]
-    public async Task The_other_wallet_pays_when_the_first_does_not_hold_enough()
+    public async Task One_wallet_does_not_reach_the_threshold_for_the_other()
     {
-        // 1,000 euros, but onchain there is nothing.
-        _payouts.Wallets[Method.Onchain] = 0;
-        _store.Add("a", 500_000, minutesAgo: 1);
-        _store.Add("b", 500_000);
+        _payouts.Wallets[Method.Onchain] = 100_000_000;
+        _rules = new(1_200m);
+        _store.Add("chain", 1_300_000, Method.Onchain);
+        _store.Add("light", 1_000);
         await Run();
-        Assert.Equal(new[] { (Method.Lightning, 495_000L), (Method.Lightning, 495_000L) }, _store.Forwards.Select(f => (f.Method, f.AmountSats)));
-        // Little on the node and too little for onchain: it waits.
-        var test = new EngineTests();
-        (test._payouts.Wallets[Method.Lightning], test._payouts.Wallets[Method.Onchain]) = (10_000, 100_000_000);
-        test._store.Add("c", 100_000, Method.Onchain);
-        Assert.Equal(100_000, (await test.Run()).WaitingSats);
-        Assert.Empty(test._store.Forwards);
-        test._store.Add("d", 900_000, Method.Onchain);
-        await test.Run();
-        Assert.Equal((Method.Onchain, 990_000L), (test.Only.Method, test.Only.AmountSats));
+        Assert.Equal((Method.Onchain, 1_287_000L), (Only.Method, Only.AmountSats));
+    }
+
+    [Fact]
+    public async Task Sends_no_more_than_the_wallet_holds()
+    {
+        _payouts.Wallets[Method.Lightning] = 60_000;
+        _store.Add("a", 50_000, minutesAgo: 1);
+        _store.Add("b", 50_000);
+        await Run();
+        Assert.Equal(49_500, Only.AmountSats);
     }
 
     [Fact]
@@ -358,19 +360,6 @@ public class EngineTests
         report = await Run();
         Assert.Equal(49_500, Only.AmountSats);
         Assert.Equal(100_000, report.WaitingSats);
-    }
-
-    [Fact]
-    public async Task A_node_that_other_stores_use_pays_only_for_what_this_store_received_in_it()
-    {
-        _payouts.IsShared = true;
-        _payouts.Wallets[Method.Onchain] = 100_000_000;
-        _store.Add("chain", 500_000, Method.Onchain);
-        await Run();
-        Assert.Empty(_store.Forwards);
-        _store.Add("light", 50_000);
-        await Run();
-        Assert.Equal((Method.Lightning, 49_500), (Only.Method, Only.AmountSats));
     }
 
     [Fact]

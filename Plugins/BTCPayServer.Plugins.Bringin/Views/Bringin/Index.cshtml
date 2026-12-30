@@ -50,6 +50,10 @@
                 </div>
                 <div class="form-group">
                     <label asp-for="Form.Threshold" class="form-label">Threshold</label>
+                    @if (Model.HasLightning && Model.HasHotWallet)
+                    {
+                        <span data-bs-toggle="tooltip" title="Each wallet sends only what it received. Onchain starts at €@BringinController.OnchainMinimum."><vc:icon symbol="info" /></span>
+                    }
                     <div class="input-group" style="max-width:14rem">
                         <input asp-for="Form.Threshold" type="number" min="@BringinController.LightningMinimum" step="any" class="form-control" />
                         <span class="input-group-text">EUR</span>

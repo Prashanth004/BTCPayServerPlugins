@@ -36,6 +36,7 @@ public class BringinController(BringinService bringin, BtcPayPayouts payouts) : 
             Settings = settings,
             HasOldConnection = settings is null && await bringin.HasOldConnection(storeId),
             HasLightning = await payouts.HasLightning(Store),
+            HasHotWallet = payouts.HasHotWallet(Store),
             Report = bringin.Report(storeId),
             Forwards = settings is null ? [] : await bringin.Recent(storeId),
             Form = sent ?? (settings is null ? new BringinForm() : new BringinForm
@@ -133,6 +134,7 @@ public class BringinViewModel
     public BringinForm Form { get; init; } = new();
     public bool HasOldConnection { get; init; }
     public bool HasLightning { get; init; }
+    public bool HasHotWallet { get; init; }
     public StoreReport Report { get; init; } = StoreReport.Fine;
     public IReadOnlyList<Forward> Forwards { get; init; } = [];
 

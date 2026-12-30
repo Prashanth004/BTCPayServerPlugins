@@ -210,21 +210,21 @@ def use(p, server):
     until("the page says so", lambda: "Completed" in text())
     check(True, "the page says that the euros are there")
 
-    # By the amount: both come in onchain, the small one leaves over Lightning.
+    # What comes in onchain leaves onchain, from 950 euros.
     invoice, destination = order(store, 0.005, "BTC-CHAIN")
     bitcoin("sendtoaddress", destination, 0.005)
     mine(2)
     settled(store, invoice)
-    until("500 euros go over Lightning", lambda: len([d for d in deposits("lightning") if d["status"] == "converted"]) == 2)
-    check([d["amountSats"] for d in deposits("lightning")] == [198_000, 495_000] and not deposits("onchain"), "500 euros go over Lightning, although they came in onchain")
+    time.sleep(75)
+    check("0.00500000 BTC" in text() and len(bringin.state["deposits"]) == 1, "500 euros that came in onchain wait")
     invoice, destination = order(store, 0.02, "BTC-CHAIN")
     bitcoin("sendtoaddress", destination, 0.02)
     mine(2)
     settled(store, invoice)
     sent = until("the onchain transfer leaves", lambda: [d for d in deposits("onchain") if d["txid"]], 420)
-    check(sent[0]["amountSats"] == 1_980_000, f"2,000 euros go onchain: {sent}")
+    check(sent[0]["amountSats"] == 2_475_000, f"with 2,000 more all of it goes onchain: {sent}")
     mine(2)
-    until("onchain becomes euros", lambda: text().count("Completed") >= 3, 240)
+    until("onchain becomes euros", lambda: text().count("Completed") >= 2, 240)
     check(True, "the page says so for onchain too")
     show("4-transactions")
 
@@ -235,7 +235,7 @@ def use(p, server):
     sign_in()
     time.sleep(75)
     payouts = api("GET", f"stores/{store}/payouts?includeCancelled=true")
-    check(len(bringin.state["deposits"]) == 3 and len(payouts) == 3, f"nothing is sent twice after the server was killed: {[(x['state'], x['originalAmount'] if 'originalAmount' in x else x.get('amount')) for x in payouts]}")
+    check(len(bringin.state["deposits"]) == 2 and len(payouts) == 2, f"nothing is sent twice after the server was killed: {[(x['state'], x['originalAmount'] if 'originalAmount' in x else x.get('amount')) for x in payouts]}")
 
     page.goto(here)
     check(page.input_value("#Form_Threshold") == "2" and page.is_checked("#Form_Enabled"), "the settings are still there")
@@ -246,10 +246,10 @@ def use(p, server):
     pay_lightning(destination)
     settled(store, invoice)
     until("the page tells", lambda: "revoked" in text(), 120)
-    check(len(bringin.state["deposits"]) == 3 and "0.00100000 BTC" in text(), "with a revoked key the payment stays in the wallet, and the page says why")
+    check(len(bringin.state["deposits"]) == 2 and "0.00100000 BTC" in text(), "with a revoked key the payment stays in the wallet, and the page says why")
     show("6-revoked")
     bringin.state["revoked"] = False
-    until("it goes on by itself", lambda: len([d for d in deposits("lightning") if d["status"] == "converted"]) == 3)
+    until("it goes on by itself", lambda: len([d for d in deposits("lightning") if d["status"] == "converted"]) == 2)
     check(True, "it goes on by itself once the key works again")
     page.goto(f"{SERVER}/dashboard/{store}")
     page.goto(f"{SERVER}/stores/{store}")

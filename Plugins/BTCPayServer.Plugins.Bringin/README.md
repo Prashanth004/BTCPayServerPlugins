@@ -11,8 +11,8 @@ Automatically converts the Bitcoin your store receives to euros on your Bringin 
 ## How it works
 
 - **Threshold:** once this much has come in, it is converted. It starts at €2, or at €950 without Lightning.
-- **Lightning or onchain:** up to €950 goes over Lightning, larger amounts onchain. Without Lightning everything goes
-  onchain.
+- **Lightning or onchain:** each wallet sends only what it received. Lightning payments go over Lightning, onchain
+  payments onchain once they add up to €950. A single Lightning payment above €950 stays in your wallet.
 - **Fees:** 1% stays in your wallet for network fees. The actual fees can be higher.
 - **Automatic payouts:** each transfer is a normal payout, which you see under **Payouts**. Connecting turns on automatic
   payouts, so other approved payouts of the store are sent too. They stay on when you disconnect.

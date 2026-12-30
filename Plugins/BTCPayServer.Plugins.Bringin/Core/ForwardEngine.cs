@@ -13,7 +13,7 @@ namespace BTCPayServer.Plugins.Bringin.Core;
 public interface IPayouts
 {
     /// <summary>What the wallet for this method can send now in sats, or null when it cannot send by itself.</summary>
-    Task<Funds?> Spendable(string storeId, string method, CancellationToken ct);
+    Task<long?> Spendable(string storeId, string method, CancellationToken ct);
     /// <summary>
     /// Creates an approved payout of exactly this amount. Throws <see cref="WrongDestinationException"/> when
     /// the invoice or address is not what was asked for. Null: BTCPay does not take it now.
@@ -25,8 +25,6 @@ public interface IPayouts
     Task<bool> TryCancel(Forward forward, CancellationToken ct);
 }
 
-/// <param name="IsShared">Other stores use this wallet too.</param>
-public record Funds(long Sats, bool IsShared = false);
 public enum PayoutProgress { Waiting, InProgress, Paid, Cancelled }
 public record Payout(string Id, PayoutProgress Progress, string? Txid);
 public class WrongDestinationException(string message) : Exception(message);
@@ -442,7 +440,7 @@ public class ForwardEngine(IForwardStore store, IPayouts payouts, Func<DateTimeO
     private async Task<string?> PlanNew(Round round, ForwardPlanner.Rules rules, CancellationToken ct)
     {
         var config = round.Config;
-        var spendable = new Dictionary<string, Funds>();
+        var spendable = new Dictionary<string, long>();
         async Task<List<Credit>> Credits()
         {
             var received = await Received(config, rules);
@@ -467,7 +465,7 @@ public class ForwardEngine(IForwardStore store, IPayouts payouts, Func<DateTimeO
             }
         if (spendable.Count == 0)
             return note ?? NoWallet;
-        // What a wallet holds that cannot send: the other one would pay for it. It stays, and the merchant sees it.
+        // What a wallet holds that cannot send stays there, and the merchant sees it.
         List<Credit> Sendable(List<Credit> all) => all.Where(c => spendable.ContainsKey(c.Method)).ToList();
         if (Sendable(credits).Count < credits.Count)
             note ??= credits.Any(c => c.Method == Method.Onchain && !spendable.ContainsKey(c.Method))
@@ -480,38 +478,35 @@ public class ForwardEngine(IForwardStore store, IPayouts payouts, Func<DateTimeO
         if (!options.AutoSwapActive)
             return AutoSwapOff;
 
-        for (var i = 0; i < MaxOpenLightning; i++)
-        {
-            var open = (await store.GetOpen(config.StoreId)).Where(f => f.State != ForwardState.Sent).ToList();
-            var wallets = spendable.Select(w =>
+        foreach (var (method, funds) in spendable)
+            for (var i = 0; i < MaxOpenLightning; i++)
             {
+                var open = (await store.GetOpen(config.StoreId)).Where(f => f.State != ForwardState.Sent && f.Method == method).ToList();
+                var outcome = ForwardPlanner.For(credits, i == 0 ? rules : rules with { ThresholdEuros = 0 }, options,
+                    new ForwardPlanner.Wallet(method, Math.Max(0, funds - open.Sum(f => f.AmountSats))));
+                if (outcome.TooLarge > 0)
+                    note = "A payment above €950 stays in your Lightning wallet.";
                 // One that hangs on the node for long does not take a place for ever. Onchain every deposit goes to
                 // the same address, which BTCPay pays one at a time.
-                var places = open.Count(f => f.Method == w.Key && !(w.Key == Method.Lightning && HasExpired(f, -LateLightning)));
-                return new ForwardPlanner.Wallet(w.Key, Math.Max(0, w.Value.Sats - open.Where(f => f.Method == w.Key).Sum(f => f.AmountSats)),
-                    places >= (w.Key == Method.Lightning ? MaxOpenLightning : 1), w.Value.IsShared);
-            }).ToList();
-            var outcome = ForwardPlanner.For(credits, i == 0 ? rules : rules with { ThresholdEuros = 0 }, options, wallets);
-            if (outcome.TooLarge > 0)
-                note = "A payment above €950 stays in your Lightning wallet.";
-            if (outcome.Next is not { } plan)
-                break;
-            // After failures the next try waits longer each time: 5, 10, 20, 40, then 60 minutes.
-            var (failures, last) = await store.GetFailures(config.StoreId, plan.Method);
-            if (!rules.Now && failures > 0 && last is { } at &&
-                Now.UtcDateTime - at < TimeSpan.FromMinutes(Math.Min(60, 5 * Math.Pow(2, Math.Min(failures, 10) - 1))))
-            {
-                note = failures < 3 ? note : "The last payments to Bringin failed. We'll try again within an hour.";
-                break;
+                var places = open.Count(f => !(method == Method.Lightning && HasExpired(f, -LateLightning)));
+                if (outcome.Next is not { } plan || places >= (method == Method.Lightning ? MaxOpenLightning : 1))
+                    break;
+                // After failures the next try waits longer each time: 5, 10, 20, 40, then 60 minutes.
+                var (failures, last) = await store.GetFailures(config.StoreId, method);
+                if (!rules.Now && failures > 0 && last is { } at &&
+                    Now.UtcDateTime - at < TimeSpan.FromMinutes(Math.Min(60, 5 * Math.Pow(2, Math.Min(failures, 10) - 1))))
+                {
+                    note = failures < 3 ? note : "The last payments to Bringin failed. We'll try again within an hour.";
+                    break;
+                }
+                var forward = await store.Plan(config.StoreId, method, plan.Credits, plan.AmountSats);
+                if (forward is null)
+                    break;
+                await Advance(round, forward, ct);
+                credits = Sendable(await Credits());
+                if (forward.State == ForwardState.Released)
+                    break;
             }
-            var forward = await store.Plan(config.StoreId, plan.Method, plan.Credits, plan.AmountSats);
-            if (forward is null)
-                break;
-            await Advance(round, forward, ct);
-            credits = Sendable(await Credits());
-            if (forward.State == ForwardState.Released)
-                break;
-        }
         return note;
     }
 
