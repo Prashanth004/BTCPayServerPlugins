@@ -1,11 +1,11 @@
 # Bringin Off-ramp
 
-Automatically converts the Bitcoin your store receives to euros on your Bringin business account.
+Automatically converts the Bitcoin your store receives to euros on your Bringin account, personal or business.
 
 ## Set up
 
 1. Install the plugin (BTCPay Server 2.5.0 or newer) and restart.
-2. In Bringin, open your business account and create an API key.
+2. In Bringin, open **Integrations**, **BTCPay Server**, press **Enable** and copy the key.
 3. In your store, open **Bringin**, paste the key and set a threshold.
 
 ## How it works
