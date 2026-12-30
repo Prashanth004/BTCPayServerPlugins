@@ -18,6 +18,7 @@ from bringin import bitcoin
 SERVER = "http://127.0.0.1:14142"
 WHO = ("admin@example.com", "correct-horse-battery")
 plugin, server_dll, work = sys.argv[1:4]
+login = "Basic " + base64.b64encode(":".join(WHO).encode()).decode()
 failed = []
 on_failure = lambda: None
 
@@ -45,7 +46,7 @@ def api(method, path, body=None):
     request = urllib.request.Request(SERVER + "/api/v1/" + path, method=method,
                                      data=None if body is None else json.dumps(body).encode())
     request.add_header("Content-Type", "application/json")
-    request.add_header("Authorization", "Basic " + base64.b64encode(":".join(WHO).encode()).decode())
+    request.add_header("Authorization", login)
     try:
         return json.loads(urllib.request.urlopen(request, timeout=60).read() or b"null")
     except urllib.error.HTTPError as e:
@@ -123,6 +124,9 @@ def main():
     print("coins and channel are ready", flush=True)
     server = start_server()
     api("POST", "users", {"email": WHO[0], "password": WHO[1], "isAdministrator": True})
+    # The password works for the API only in the first five minutes of an account.
+    global login
+    login = "token " + api("POST", "api-keys", {"label": "test", "permissions": ["unrestricted"]})["apiKey"]
     with sync_playwright() as p:
         try:
             use(p, server)
