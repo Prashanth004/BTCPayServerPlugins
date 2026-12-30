@@ -67,7 +67,7 @@ public class BtcPayPayouts(
             // As BTCPay's sender takes it, with room for a rise until it sends. Never more than all coins cost together.
             var rate = await fees.CreateFeeProvider(Network).GetFeeRateAsync(Math.Max(OnChainAutomatedPayoutProcessor.GetBlob(processor).FeeTargetBlock, 1));
             var size = 100 + coins.Length * (wallet.AccountDerivation is DirectDerivationStrategy { Segwit: true } ? 68 : 148);
-            return new Funds(coins.Sum(c => c.Value is Money value ? value.Satoshi : 0), rate.GetFee(size).Satoshi * 3 / 2);
+            return new Funds(coins.Sum(c => c.Value is Money value ? value.Satoshi : 0), rate.GetFee(size).Satoshi * 5 / 4);
         }
         if (!await HasLightning(store) || GetNode(store) is not { } node)
             return null;
